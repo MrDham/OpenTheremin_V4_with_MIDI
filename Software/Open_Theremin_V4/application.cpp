@@ -7,6 +7,7 @@
 #include "ihandlers.h"
 #include "timer.h"
 #include "EEPROM.h"
+#include <stddef.h>
 
 // Accelerate calibration.
 // In some electromagnetic variable environment (e.g. a very noodling eurorack) you might be calibrating often and maybe want it done fast.
@@ -33,8 +34,41 @@ const int16_t PitchFreqOffset = 700;
 const int16_t VolumeFreqOffset = 700;
 const int8_t HYST_VAL = 140;
 
-const uint16_t EEPROM_MAGIC_NUMBER = 0x5555;
-const uint16_t EEPROM_VERSION_NUMBER = 1;
+static const int LEGACY_SETTINGS_FIRST = 12;
+static const int LEGACY_SETTINGS_LAST = 31;
+static const int SETTINGS_SLOT_A = 32;
+static const int SETTINGS_SLOT_B = 64;
+static const uint32_t SETTINGS_MAGIC = 0x324D544FUL; // EEPROM bytes: "OTM2"
+static const uint8_t SETTINGS_VERSION = 2;
+
+struct __attribute__((packed)) SettingsPayload
+{
+  uint8_t registerValue;
+  uint8_t wavetable;
+  uint8_t midiChannel;
+  uint8_t bendRange;
+  uint8_t trigger;
+  uint8_t aftertouch;
+  uint8_t legato;
+  uint8_t pitchBend;
+  uint8_t loopCc;
+  uint8_t rodCc;
+  uint8_t rodCcLow;
+  uint32_t rodScale;
+};
+
+struct __attribute__((packed)) SettingsRecord
+{
+  uint32_t magic;
+  uint8_t version;
+  uint8_t payloadSize;
+  uint16_t sequence;
+  SettingsPayload payload;
+  uint16_t crc;
+};
+
+static_assert(sizeof(SettingsPayload) == 15, "Unexpected settings payload layout");
+static_assert(sizeof(SettingsRecord) == 25, "Unexpected settings record layout");
 
 #ifdef _FAST_CALL
 static int16_t ever_calibrated = 0;
@@ -132,6 +166,82 @@ static bool midiCcPairIsValid(uint8_t high, uint8_t low)
   return low == 255 || (high < 32 && low == high + 32);
 }
 
+static uint16_t settingsCrc16(const uint8_t *data, size_t length)
+{
+  uint16_t crc = 0xFFFF;
+  while (length-- != 0)
+  {
+    crc ^= (uint16_t)(*data++) << 8;
+    for (uint8_t bit = 0; bit < 8; ++bit)
+    {
+      crc = (crc & 0x8000) ? (crc << 1) ^ 0x1021 : crc << 1;
+    }
+  }
+  return crc;
+}
+
+static uint16_t settingsRecordCrc(const SettingsRecord &record)
+{
+  const size_t first = offsetof(SettingsRecord, version);
+  const size_t last = offsetof(SettingsRecord, crc);
+  return settingsCrc16(reinterpret_cast<const uint8_t *>(&record) + first, last - first);
+}
+
+static bool settingsPayloadIsValid(const SettingsPayload &settings)
+{
+  return settings.registerValue >= 1 && settings.registerValue <= 3
+      && settings.wavetable < 8
+      && settings.midiChannel < 16
+      && midiBendRangeIsValid(settings.bendRange)
+      && settings.trigger < 128
+      && settings.aftertouch <= 1
+      && settings.legato <= 1
+      && settings.pitchBend <= 1
+      && midiCcIsValid(settings.loopCc)
+      && midiCcPairIsValid(settings.rodCc, settings.rodCcLow)
+      && settings.rodScale >= 1 && settings.rodScale <= 128;
+}
+
+static bool readSettingsRecord(int address, SettingsRecord &record)
+{
+  EEPROM.get(address, record);
+  return record.magic == SETTINGS_MAGIC
+      && record.version == SETTINGS_VERSION
+      && record.payloadSize == sizeof(SettingsPayload)
+      && record.crc == settingsRecordCrc(record)
+      && settingsPayloadIsValid(record.payload);
+}
+
+static bool settingsSequenceIsNewer(uint16_t first, uint16_t second)
+{
+  return (int16_t)(first - second) > 0;
+}
+
+static void eraseLegacySettings()
+{
+  for (int address = LEGACY_SETTINGS_FIRST; address <= LEGACY_SETTINGS_LAST; ++address)
+  {
+    EEPROM.update(address, 0xFF);
+  }
+}
+
+static void applySettings(const SettingsPayload &settings)
+{
+  registerValue = settings.registerValue;
+  vWavetableSelector = settings.wavetable;
+  midi_channel = settings.midiChannel;
+  old_midi_channel = midi_channel;
+  midi_bend_range = settings.bendRange;
+  midi_volume_trigger = settings.trigger;
+  flag_aftertouch_on = settings.aftertouch;
+  flag_legato_on = settings.legato;
+  flag_pitch_bend_on = settings.pitchBend;
+  loop_midi_cc = settings.loopCc;
+  rod_midi_cc = settings.rodCc;
+  rod_midi_cc_lo = settings.rodCcLow;
+  rod_cc_scale = settings.rodScale;
+}
+
 static void midiUartBegin()
 {
   UCSR0B = 0;
@@ -173,6 +283,9 @@ void Application::setup()
   digitalWrite(Application::LED_PIN_1, HIGH); // turn the LED off by making the voltage LOW
 
   SPImcpDACinit();
+#if OT_MUTE_AUDIO
+  SPImcpDACmute();
+#endif
 
   EEPROM.get(0, pitchDAC);
   EEPROM.get(2, volumeDAC);
@@ -1141,9 +1254,6 @@ void Application::calculate_note_bend ()
 
 void Application::init_parameters ()
 {
-  uint16_t l_eeprom_magic_number;
-  uint16_t l_eeprom_version_number;
-  
   // init data pot value to avoid 1st position to be taken into account
 
   param_pot_value = analogRead(REGISTER_SELECT_POT);
@@ -1152,72 +1262,117 @@ void Application::init_parameters ()
   data_pot_value = analogRead(WAVE_SELECT_POT);
   old_data_pot_value = data_pot_value;
 
-  EEPROM.get(12, l_eeprom_magic_number);
-  EEPROM.get(14, l_eeprom_version_number);
-  
-  if ((l_eeprom_magic_number == EEPROM_MAGIC_NUMBER) && (l_eeprom_version_number == EEPROM_VERSION_NUMBER))
+  SettingsRecord first;
+  SettingsRecord second;
+  const bool firstValid = readSettingsRecord(SETTINGS_SLOT_A, first);
+  const bool secondValid = readSettingsRecord(SETTINGS_SLOT_B, second);
+
+  if (firstValid && secondValid)
   {
-    const uint8_t savedRegister = EEPROM.read(16);
-    if (savedRegister >= 1 && savedRegister <= 3) registerValue = savedRegister;
-
-    const uint8_t savedWavetable = EEPROM.read(17);
-    if (savedWavetable < 8) vWavetableSelector = savedWavetable;
-
-    const uint8_t savedChannel = EEPROM.read(18);
-    if (savedChannel < 16) midi_channel = savedChannel;
-    old_midi_channel = midi_channel;
-
-    const uint8_t savedBendRange = EEPROM.read(20);
-    if (midiBendRangeIsValid(savedBendRange)) midi_bend_range = savedBendRange;
-
-    const uint8_t savedTrigger = EEPROM.read(21);
-    if (savedTrigger < 128) midi_volume_trigger = savedTrigger;
-
-    const uint8_t savedAftertouch = EEPROM.read(22);
-    if (savedAftertouch <= 1) flag_aftertouch_on = savedAftertouch;
-    const uint8_t savedLegato = EEPROM.read(23);
-    if (savedLegato <= 1) flag_legato_on = savedLegato;
-    const uint8_t savedPitchBend = EEPROM.read(24);
-    if (savedPitchBend <= 1) flag_pitch_bend_on = savedPitchBend;
-
-    const uint8_t savedLoopCc = EEPROM.read(25);
-    if (midiCcIsValid(savedLoopCc)) loop_midi_cc = savedLoopCc;
-    const uint8_t savedRodCc = EEPROM.read(26);
-    const uint8_t savedRodCcLow = EEPROM.read(27);
-    if (midiCcPairIsValid(savedRodCc, savedRodCcLow))
-    {
-      rod_midi_cc = savedRodCc;
-      rod_midi_cc_lo = savedRodCcLow;
-    }
-
-    uint32_t savedRodScale;
-    EEPROM.get(28, savedRodScale);
-    if (savedRodScale >= 1 && savedRodScale <= 128) rod_cc_scale = savedRodScale;
+    applySettings(settingsSequenceIsNewer(first.sequence, second.sequence)
+        ? first.payload : second.payload);
+  }
+  else if (firstValid)
+  {
+    applySettings(first.payload);
+  }
+  else if (secondValid)
+  {
+    applySettings(second.payload);
   }
 
+  // Legacy V2 settings are deliberately not migrated. Erasing only bytes
+  // 12..31 preserves the per-unit antenna calibration at bytes 0..11.
+  eraseLegacySettings();
 }
 
 void Application::save_parameters ()
 {
-  const uint16_t invalidMagicNumber = 0;
-  EEPROM.put(12, invalidMagicNumber);
+  SettingsRecord first;
+  SettingsRecord second;
+  const bool firstValid = readSettingsRecord(SETTINGS_SLOT_A, first);
+  const bool secondValid = readSettingsRecord(SETTINGS_SLOT_B, second);
 
-  EEPROM.put(16, registerValue);
-  EEPROM.update(17, vWavetableSelector);
-  EEPROM.put(18, midi_channel);
-  EEPROM.put(19, midi_channel);
-  EEPROM.put(20, midi_bend_range);
-  EEPROM.put(21, midi_volume_trigger);
-  EEPROM.put(22, flag_aftertouch_on);
-  EEPROM.put(23, flag_legato_on);
-  EEPROM.put(24, flag_pitch_bend_on);
-  EEPROM.put(25, loop_midi_cc);
-  EEPROM.put(26, rod_midi_cc);
-  EEPROM.put(27, rod_midi_cc_lo);
-  EEPROM.put(28, rod_cc_scale);
+  int targetAddress = SETTINGS_SLOT_A;
+  uint16_t nextSequence = 1;
+  if (firstValid && secondValid)
+  {
+    if (settingsSequenceIsNewer(first.sequence, second.sequence))
+    {
+      targetAddress = SETTINGS_SLOT_B;
+      nextSequence = first.sequence + 1;
+    }
+    else
+    {
+      targetAddress = SETTINGS_SLOT_A;
+      nextSequence = second.sequence + 1;
+    }
+  }
+  else if (firstValid)
+  {
+    targetAddress = SETTINGS_SLOT_B;
+    nextSequence = first.sequence + 1;
+  }
+  else if (secondValid)
+  {
+    targetAddress = SETTINGS_SLOT_A;
+    nextSequence = second.sequence + 1;
+  }
 
-  EEPROM.put(14, EEPROM_VERSION_NUMBER);
-  EEPROM.put(12, EEPROM_MAGIC_NUMBER);
+  SettingsRecord record = {};
+  record.magic = SETTINGS_MAGIC;
+  record.version = SETTINGS_VERSION;
+  record.payloadSize = sizeof(SettingsPayload);
+  record.sequence = nextSequence;
+  record.payload.registerValue = registerValue;
+  record.payload.wavetable = vWavetableSelector;
+  record.payload.midiChannel = midi_channel;
+  record.payload.bendRange = midi_bend_range;
+  record.payload.trigger = midi_volume_trigger;
+  record.payload.aftertouch = flag_aftertouch_on;
+  record.payload.legato = flag_legato_on;
+  record.payload.pitchBend = flag_pitch_bend_on;
+  record.payload.loopCc = loop_midi_cc;
+  record.payload.rodCc = rod_midi_cc;
+  record.payload.rodCcLow = rod_midi_cc_lo;
+  record.payload.rodScale = rod_cc_scale;
+  record.crc = settingsRecordCrc(record);
+
+  eraseLegacySettings();
+
+  // Invalidate the destination before changing its body. The previous slot
+  // remains valid until this record is completely committed.
+  for (uint8_t offset = 0; offset < sizeof(record.magic); ++offset)
+  {
+    EEPROM.update(targetAddress + offset, 0xFF);
+  }
+
+  const uint8_t *bytes = reinterpret_cast<const uint8_t *>(&record);
+  for (uint8_t offset = offsetof(SettingsRecord, version); offset < sizeof(SettingsRecord); ++offset)
+  {
+    EEPROM.update(targetAddress + offset, bytes[offset]);
+  }
+
+  // Write the magic bytes last. A partial commit cannot equal the full magic.
+  for (uint8_t offset = 0; offset < sizeof(record.magic); ++offset)
+  {
+    EEPROM.update(targetAddress + offset, bytes[offset]);
+  }
+
+  SettingsRecord verification;
+  bool verified = readSettingsRecord(targetAddress, verification);
+  const uint8_t *verificationBytes = reinterpret_cast<const uint8_t *>(&verification);
+  for (uint8_t offset = 0; verified && offset < sizeof(SettingsRecord); ++offset)
+  {
+    verified = verificationBytes[offset] == bytes[offset];
+  }
+  if (!verified)
+  {
+    for (uint8_t offset = 0; offset < sizeof(record.magic); ++offset)
+    {
+      EEPROM.update(targetAddress + offset, 0xFF);
+    }
+  }
 }
 
 

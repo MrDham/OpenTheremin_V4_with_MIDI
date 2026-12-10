@@ -84,6 +84,12 @@ static inline void SPImcpDACsend(uint16_t data)
 	// Do not latch immpediately, let's do it at the very beginning of the next interrupt to get consistent timing
 }
 
+static inline void SPImcpDACmute()
+{
+  SPImcpDACsend(2048U);
+  SPImcpDAClatch();
+}
+
 static inline void SPImcpDAC2Asend(uint16_t data)
 {
 	MCP_DAC2_CS_PORT &= ~_BV(MCP_DAC2_CS_BIT);

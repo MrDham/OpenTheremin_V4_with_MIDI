@@ -3,11 +3,11 @@
 #ifndef _BUILD_H
 #define _BUILD_H
 
-// Use 115200 or 57600 to match the usual USB serial bridge settings.
-// MIDI DIN uses 31250, and a USB serial bridge may use any supported rate.
+// The fork defaults to one shared stream for USB serial and physical MIDI DIN.
+// USB-only builds may select 115200 or 57600 instead.
 // Arduino CLI can override this with compiler.cpp.extra_flags=-DOT_MIDI_BAUD=31250.
 #ifndef OT_MIDI_BAUD
-#define OT_MIDI_BAUD 115200UL
+#define OT_MIDI_BAUD 31250UL
 #endif
 #if OT_MIDI_BAUD != 115200UL && OT_MIDI_BAUD != 57600UL && OT_MIDI_BAUD != 31250UL
 #error "Select 115200 or 57600 for the USB serial bridge, or 31250 for DIN."
@@ -21,6 +21,15 @@
 #endif
 #if OT_MIDI_THREE_BYTE_ONLY != 0 && OT_MIDI_THREE_BYTE_ONLY != 1
 #error "OT_MIDI_THREE_BYTE_ONLY must be 0 or 1."
+#endif
+
+// Controller-only builds hold the audio DAC at its silent midpoint and remove
+// wavetable generation from the sample interrupt. Set to 0 for normal audio.
+#ifndef OT_MUTE_AUDIO
+#define OT_MUTE_AUDIO 1
+#endif
+#if OT_MUTE_AUDIO != 0 && OT_MUTE_AUDIO != 1
+#error "OT_MUTE_AUDIO must be 0 or 1."
 #endif
 
 // Set to build with logarithmic 1V/oct pitch control voltage output

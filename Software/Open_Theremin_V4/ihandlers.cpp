@@ -5,14 +5,15 @@
 #include "timer.h"
 #include "build.h"
 
-#include "theremin_sintable.c"
-#include "theremin_sintable2.c"
-#include "theremin_sintable3.c"
-#include "theremin_sintable4.c"
-#include "theremin_sintable5.c"
-#include "theremin_sintable6.c"
-#include "theremin_sintable7.c"
-#include "theremin_sintable8.c"
+#if !OT_MUTE_AUDIO
+  #include "theremin_sintable.c"
+  #include "theremin_sintable2.c"
+  #include "theremin_sintable3.c"
+  #include "theremin_sintable4.c"
+  #include "theremin_sintable5.c"
+  #include "theremin_sintable6.c"
+  #include "theremin_sintable7.c"
+  #include "theremin_sintable8.c"
 
 const int16_t *const wavetables[] = { //Fixed following a suggestion by Michael Freitas, does not need to be in PROGMEM
     sine_table,
@@ -25,6 +26,7 @@ const int16_t *const wavetables[] = { //Fixed following a suggestion by Michael 
     sine_table8};
 
 static const uint32_t MCP_DAC_BASE = 2048;
+#endif
 
 #define INT0_STATE (PIND & (1 << PORTD2))
 #define PC_STATE (PINB & (1 << PORTB0))
@@ -63,7 +65,9 @@ volatile uint16_t timer_overflow_counter; // counter for frequency measurement
 
 volatile uint8_t vWavetableSelector = 0; // wavetable selector
 
+#if !OT_MUTE_AUDIO
 static uint16_t pointer = 0; // DDS phase, owned by INT1
+#endif
 static volatile uint8_t debounce_p, debounce_v = 0; // Counters for debouncing
 
 void ihInitialiseTimer()
@@ -129,6 +133,7 @@ ISR(INT1_vect)
   // Latch previously written DAC value:
   SPImcpDAClatch();
 
+#if !OT_MUTE_AUDIO
   int16_t waveSample;
   uint32_t scaledSample = 0;
   uint16_t offset = (uint16_t)(pointer >> 6) & 0x3ff;
@@ -142,6 +147,7 @@ ISR(INT1_vect)
   SPImcpDACsend(scaledSample + MCP_DAC_BASE); //Send result to Digital to Analogue Converter (audio out) (5.5 us)
   // move on:
   pointer += vPointerIncrement; // increment table pointer
+#endif
 
   incrementTimer(); // update 32us timer
   incrementMidiTimer();           // update 32us miditimer

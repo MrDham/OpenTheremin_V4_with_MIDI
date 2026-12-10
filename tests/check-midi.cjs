@@ -1,14 +1,15 @@
 // Compile the Uno sketch with the transport and default controller settings under test.
 // From the repo root, install the test-only emulator and run (Node.js 18+):
 //   npm install --prefix tests --no-save --package-lock=false avr8js@0.21.1
-//   node tests/check-midi.cjs path/to/Open_Theremin_V4.ino.hex 115200
-//   node tests/check-midi.cjs path/to/Open_Theremin_V4.ino.hex 115200 --saved
-//   node tests/check-midi.cjs path/to/Open_Theremin_V4.ino.hex 115200 --corrupt
-//   node tests/check-midi.cjs path/to/Open_Theremin_V4.ino.hex 115200 --bad-pair
-//   node tests/check-midi.cjs path/to/DIN/Open_Theremin_V4.ino.hex 31250 --variable-length --sweep
+//   node tests/check-midi.cjs path/to/Open_Theremin_V4.ino.hex 31250
+//   node tests/check-midi.cjs path/to/Open_Theremin_V4.ino.hex 31250 --saved
+//   node tests/check-midi.cjs path/to/Open_Theremin_V4.ino.hex 31250 --corrupt
+//   node tests/check-midi.cjs path/to/Open_Theremin_V4.ino.hex 31250 --legacy
+//   node tests/check-midi.cjs path/to/Open_Theremin_V4.ino.hex 31250 --wrap
+//   node tests/check-midi.cjs path/to/Open_Theremin_V4.ino.hex 31250 --sweep
 // A single run accepts nominal baud 31250, 57600, or 115200. Bridge-safe
-// three-byte framing is the default. The DIN sweep compares 16 oscillator and
-// button phases with fresh and saved synth settings.
+// three-byte framing and muted audio are the defaults. The sweep compares 16
+// oscillator and button phases with fresh and saved synth settings.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const avr = require('avr8js');
@@ -16,6 +17,52 @@ const avr = require('avr8js');
 const cpuHz = 16000000;
 const cyclesPerMs = cpuHz / 1000;
 const samplePeriod = 512;
+const settingsMagic = 0x324d544f;
+const settingsVersion = 2;
+const settingsPayloadSize = 15;
+const settingsRecordSize = 25;
+const settingsSlotA = 32;
+const settingsSlotB = 64;
+
+function settingsCrc16(data) {
+  let crc = 0xffff;
+  for (const value of data) {
+    crc ^= value << 8;
+    for (let bit = 0; bit < 8; bit++) {
+      crc = ((crc & 0x8000) ? (crc << 1) ^ 0x1021 : crc << 1) & 0xffff;
+    }
+  }
+  return crc;
+}
+
+function makeSettingsRecord(settings, sequence) {
+  const record = Buffer.alloc(settingsRecordSize);
+  record.writeUInt32LE(settingsMagic, 0);
+  record[4] = settingsVersion;
+  record[5] = settingsPayloadSize;
+  record.writeUInt16LE(sequence, 6);
+  record.set([
+    settings.registerValue, settings.wavetable, settings.channel,
+    settings.bendRange, settings.trigger, settings.aftertouch,
+    settings.legato, settings.pitchBend, settings.loopCc,
+    settings.rodCc, settings.rodCcLow,
+  ], 8);
+  record.writeUInt32LE(settings.rodScale, 19);
+  record.writeUInt16LE(settingsCrc16(record.subarray(4, 23)), 23);
+  return record;
+}
+
+const savedSettings = Object.freeze({
+  registerValue: 2, wavetable: 0, channel: 2, bendRange: 2, trigger: 10,
+  aftertouch: 1, legato: 1, pitchBend: 1,
+  loopCc: 11, rodCc: 16, rodCcLow: 48, rodScale: 128,
+});
+
+const newerSettings = Object.freeze({
+  registerValue: 1, wavetable: 3, channel: 3, bendRange: 12, trigger: 8,
+  aftertouch: 1, legato: 1, pitchBend: 1,
+  loopCc: 74, rodCc: 17, rodCcLow: 49, rodScale: 96,
+});
 
 function loadUnoFlash(path) {
   const flash = new Uint8Array(32768).fill(0xff);
@@ -52,7 +99,7 @@ function decodeMessages(bytes) {
   return messages;
 }
 
-function run(flash, nominalBaud, phase, profile, threeByteOnly) {
+function run(flash, nominalBaud, phase, profile, threeByteOnly, audioMuted) {
   const cpu = new avr.CPU(flash);
   const portB = new avr.AVRIOPort(cpu, avr.portBConfig);
   new avr.AVRIOPort(cpu, avr.portCConfig);
@@ -60,7 +107,7 @@ function run(flash, nominalBaud, phase, profile, threeByteOnly) {
   for (const config of [avr.timer0Config, avr.timer1Config, avr.timer2Config]) {
     new avr.AVRTimer(cpu, config);
   }
-  new avr.AVRSPI(cpu, avr.spiConfig, cpuHz);
+  const spi = new avr.AVRSPI(cpu, avr.spiConfig, cpuHz);
   const serial = new avr.AVRUSART(cpu, avr.usart0Config, cpuHz);
   const adc = new avr.AVRADC(cpu, avr.adcConfig);
   adc.channelValues.fill(2.5);
@@ -72,23 +119,44 @@ function run(flash, nominalBaud, phase, profile, threeByteOnly) {
   calibration.setInt16(2, 2048, true);
   calibration.setInt32(4, 22857, true);
   calibration.setInt32(8, 22857, true);
-  const saved = profile === 'saved' || profile === 'bad-pair';
-  if (saved) {
-    calibration.setUint16(12, 0x5555, true); // V2 settings signature
-    calibration.setUint16(14, 1, true);      // EEPROM layout version
-    // Octave, wave, channel and previous channel, bend range, trigger,
-    // pressure, legato, bend enabled, loop CC, rod CC MSB and LSB.
-    const rodPair = profile === 'bad-pair' ? [74, 48] : [16, 48];
-    eeprom.memory.set([2, 0, 2, 2, 2, 10, 1, 1, 1, 11, ...rodPair], 16);
-    calibration.setUint32(28, 128, true); // rod CC scale
+  let expectedSettings = null;
+  if (profile === 'saved') {
+    eeprom.memory.set(makeSettingsRecord(savedSettings, 7), settingsSlotA);
+    expectedSettings = savedSettings;
   } else if (profile === 'corrupt') {
+    const corrupt = makeSettingsRecord(savedSettings, 7);
+    corrupt[23] ^= 1;
+    eeprom.memory.set(corrupt, settingsSlotA);
+  } else if (profile === 'bad-pair') {
+    eeprom.memory.set(makeSettingsRecord({...savedSettings, rodCc: 74, rodCcLow: 48}, 7), settingsSlotA);
+  } else if (profile === 'torn') {
+    eeprom.memory.set(makeSettingsRecord(savedSettings, 7), settingsSlotA);
+    const torn = makeSettingsRecord(newerSettings, 8);
+    torn[0] = 0xff;
+    torn[1] = 0xff;
+    eeprom.memory.set(torn, settingsSlotB);
+    expectedSettings = savedSettings;
+  } else if (profile === 'dual') {
+    eeprom.memory.set(makeSettingsRecord(savedSettings, 7), settingsSlotA);
+    eeprom.memory.set(makeSettingsRecord(newerSettings, 8), settingsSlotB);
+    expectedSettings = newerSettings;
+  } else if (profile === 'wrap') {
+    eeprom.memory.set(makeSettingsRecord(savedSettings, 0xffff), settingsSlotA);
+    eeprom.memory.set(makeSettingsRecord(newerSettings, 0), settingsSlotB);
+    expectedSettings = newerSettings;
+  } else if (profile === 'legacy') {
     calibration.setUint16(12, 0x5555, true);
     calibration.setUint16(14, 1, true);
-    eeprom.memory.set([0, 255, 99, 99, 0, 255, 255, 255, 255, 200, 200, 200], 16);
-    calibration.setUint32(28, 0, true);
+    eeprom.memory.set([2, 0, 2, 2, 2, 10, 1, 1, 1, 11, 16, 48], 16);
+    calibration.setUint32(28, 128, true);
   }
   new avr.AVREEPROM(cpu, eeprom);
   const bytes = [];
+  const audioBytes = [];
+  spi.onByte = value => {
+    if (!(cpu.data[avr.portBConfig.PORT] & 0x04)) audioBytes.push(value);
+    cpu.addClockEvent(() => spi.completeTransfer(0), spi.transferCycles);
+  };
   serial.onByteTransmit = value => bytes.push({cycle: cpu.cycles, value});
   portD.setPin(6, true);
 
@@ -176,6 +244,21 @@ function run(flash, nominalBaud, phase, profile, threeByteOnly) {
     'Timer0 overflow interrupt must remain disabled during play');
   assert(completedSamples > 3000, 'Expected sustained sample-clock service');
   assert.equal(enabledEdges, completedSamples, 'Every enabled edge should complete');
+  if (audioMuted) {
+    assert.deepEqual(audioBytes, [0x78, 0x00],
+      'Muted build must initialize U6 to midpoint without waveform writes');
+  } else {
+    assert.equal(audioBytes.length, completedSamples * 2,
+      'Audio-enabled build must write one U6 word per completed sample');
+  }
+  if (profile === 'legacy') {
+    assert(eeprom.memory.slice(12, 32).every(value => value === 0xff),
+      'Legacy MIDI settings must be physically erased');
+    assert.equal(calibration.getInt16(0, true), 2048, 'Pitch DAC calibration must be preserved');
+    assert.equal(calibration.getInt16(2, true), 2048, 'Volume DAC calibration must be preserved');
+    assert.equal(calibration.getInt32(4, true), 22857, 'Pitch period calibration must be preserved');
+    assert.equal(calibration.getInt32(8, true), 22857, 'Volume period calibration must be preserved');
+  }
   if (threeByteOnly) {
     assert.equal(bytes.length % 3, 0, 'Bridge output must contain complete three-byte groups');
     for (let i = 0; i < bytes.length; i += 3) {
@@ -190,19 +273,25 @@ function run(flash, nominalBaud, phase, profile, threeByteOnly) {
   const messages = decodeMessages(bytes);
   const playing = messages.filter(message => message.cycle < muteCycle);
   const statuses = [...new Set(playing.map(message => message.status))].sort((a, b) => a - b);
-  const pressureEnabled = saved && !threeByteOnly;
+  const saved = expectedSettings !== null;
+  const channel = saved ? expectedSettings.channel : 1;
+  const pressureEnabled = saved && expectedSettings.aftertouch === 1 && !threeByteOnly;
   assert.deepEqual(statuses, saved
-    ? [0x92, 0xb2, ...(pressureEnabled ? [0xd2] : []), 0xe2]
+    ? [0x90 | channel, 0xb0 | channel, ...(pressureEnabled ? [0xd0 | channel] : []), 0xe0 | channel]
     : [0xb1]);
-  if (saved) assert(playing.some(m => m.status === 0x92 && m.data[1] > 0), 'Expected a synth note on');
+  if (saved) {
+    assert(playing.some(m => m.status === (0x90 | channel) && m.data[1] > 0), 'Expected a synth note on');
+  }
   const ccValues = new Map();
   for (const {data: [cc, value]} of playing.filter(message => message.status >> 4 === 11)) {
     if (!ccValues.has(cc)) ccValues.set(cc, new Set());
     ccValues.get(cc).add(value);
   }
   const controls = [...ccValues.keys()].sort((a, b) => a - b);
-  const expectedControls = profile === 'bad-pair' ? [11, 18]
-    : saved ? [11, 16, 48] : [7, 18];
+  const expectedControls = saved
+    ? [expectedSettings.loopCc, expectedSettings.rodCc, expectedSettings.rodCcLow]
+        .filter(value => value < 128).sort((a, b) => a - b)
+    : [7, 18];
   assert.deepEqual(controls, expectedControls);
   for (const values of ccValues.values()) assert(values.size > 1, 'Expected a changing controller');
   const muted = messages.filter(message => message.cycle >= muteCycle);
@@ -210,42 +299,44 @@ function run(flash, nominalBaud, phase, profile, threeByteOnly) {
   // The final three messages must silence the current note and channel.
   const shutdown = muted.slice(-3);
   assert.equal(shutdown.length, 3, 'Missing mute sequence');
-  const channel = saved ? 2 : 1;
   const lastNoteOn = messages.slice(0, -3).reverse().find(m => m.status === (0x90 | channel) && m.data[1] > 0);
   const expectedNote = saved ? lastNoteOn.data[0] : 0;
   assert.deepEqual(shutdown.map(({status, data}) => [status, ...data]), [
     [0x90 | channel, expectedNote, 0],
     [0xb0 | channel, 123, 0], [0xb0 | channel, 120, 0],
   ]);
-  if (!phase && !saved) assert.equal(muted.length, 3);
+  if (!phase && !saved && profile !== 'legacy') assert.equal(muted.length, 3);
   return {
     nominalBaud, actualBaud: serial.baudRate,
     framing: threeByteOnly ? 'three-byte' : 'variable-length', messages: messages.length,
-    bytes: bytes.length, profile, phase, statuses, controls, enabledEdges, completedSamples,
+    bytes: bytes.length, profile, phase, statuses, controls, audioBytes: audioBytes.length,
+    enabledEdges, completedSamples,
     minVectorToReturn, maxVectorToReturn, maxEdgeToVector, maxEdgeToReturn, overlaps,
   };
 }
 
 const [, , path, baudArg, ...args] = process.argv;
 const nominalBaud = Number(baudArg);
-const validOptions = new Set(['--sweep', '--saved', '--corrupt', '--bad-pair', '--variable-length']);
-const profileOptions = args.filter(value => ['--saved', '--corrupt', '--bad-pair'].includes(value));
+const profileNames = ['--saved', '--corrupt', '--bad-pair', '--torn', '--dual', '--wrap', '--legacy'];
+const validOptions = new Set(['--sweep', '--variable-length', '--audio-enabled', ...profileNames]);
+const profileOptions = args.filter(value => profileNames.includes(value));
 const options = new Set(args);
 assert(path && [31250, 57600, 115200].includes(nominalBaud)
     && args.every(value => validOptions.has(value))
     && options.size === args.length
     && profileOptions.length <= 1,
   'Usage: node tests/check-midi.cjs <Uno .hex> <31250|57600|115200> '
-    + '[--saved|--corrupt|--bad-pair] [--variable-length] [--sweep]');
+    + '[--saved|--corrupt|--bad-pair|--torn|--dual|--wrap|--legacy] '
+    + '[--variable-length] [--audio-enabled] [--sweep]');
 const flash = loadUnoFlash(path);
 const threeByteOnly = !options.has('--variable-length');
+const audioMuted = !options.has('--audio-enabled');
 if (options.has('--sweep')) {
-  assert.equal(nominalBaud, 31250, 'The phase sweep uses the DIN build');
-  assert.equal(threeByteOnly, false, 'The DIN sweep uses variable-length MIDI framing');
+  assert.equal(nominalBaud, 31250, 'The phase sweep uses a 31,250-baud build');
   assert.equal(profileOptions.length, 0, 'The sweep selects its own profiles');
   for (const profile of ['fresh', 'saved']) {
     const traces = Array.from({length: 16}, (_, phase) =>
-      run(flash, nominalBaud, phase, profile, threeByteOnly));
+      run(flash, nominalBaud, phase, profile, threeByteOnly, audioMuted));
     for (const trace of traces) console.log(JSON.stringify(trace));
     const worst = traces.reduce((a, b) => a.maxEdgeToReturn > b.maxEdgeToReturn ? a : b);
     console.log(JSON.stringify({
@@ -257,7 +348,7 @@ if (options.has('--sweep')) {
   }
 } else {
   const profile = profileOptions.length ? profileOptions[0].slice(2) : 'fresh';
-  const trace = run(flash, nominalBaud, 0, profile, threeByteOnly);
+  const trace = run(flash, nominalBaud, 0, profile, threeByteOnly, audioMuted);
   console.log(JSON.stringify(trace));
   assert.equal(trace.overlaps, 0, 'Sample deadline missed under the reference stimulus');
 }

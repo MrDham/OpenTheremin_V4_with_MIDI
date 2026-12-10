@@ -9,11 +9,11 @@ All profiles target `arduino:avr:uno` on the 16 MHz ATmega328P. Definitions not 
 | Profile | Build definitions | Intended transport | Expected consequence |
 |---|---|---|---|
 | Shared bridge-safe controller | `OT_MIDI_BAUD=31250`, `OT_MIDI_THREE_BYTE_ONLY=1`, `OT_MUTE_AUDIO=1` | CH340 USB serial and physical MIDI OUT in parallel | Release candidate and normal controller profile. Every emitted message is three bytes, so Channel Pressure is suppressed. |
-| Native DIN expressive | `OT_MIDI_BAUD=31250`, `OT_MIDI_THREE_BYTE_ONLY=0`, `OT_MUTE_AUDIO=1` | Physical MIDI OUT to a standards-compliant MIDI input | Restores two-byte Channel Pressure. Do not feed this mixed-length stream to a bridge that blindly groups bytes in threes. |
+| Standards-aware expressive | `OT_MIDI_BAUD=31250`, `OT_MIDI_THREE_BYTE_ONLY=0`, `OT_MUTE_AUDIO=1` | Physical MIDI OUT and/or CH340 USB serial through OpenTheremin Bridge | Restores two-byte Channel Pressure. Do not feed this mixed-length stream to a legacy bridge that blindly groups bytes in threes. |
 | USB 115 diagnostic | `OT_MIDI_BAUD=115200`, `OT_MIDI_THREE_BYTE_ONLY=1`, `OT_MUTE_AUDIO=1` | CH340 USB serial to a bridge configured for 115200 | Lower serial wire time for USB-only comparison. The physical output is not valid DIN MIDI at this baud. |
 | Audio-enabled regression | `OT_MIDI_BAUD=31250`, `OT_MIDI_THREE_BYTE_ONLY=1`, `OT_MUTE_AUDIO=0` | Shared USB serial / physical MIDI, plus theremin audio | Confirms that restoring the wavetable path still fits the sample window. It is not the controller-product default. |
 
-The firmware has one UART transmit signal. USB serial and the soldered MIDI circuit are electrical listeners on that same signal; they are not independently clocked ports. The default 31,250-baud image is therefore the only profile intended to serve both at once. A host bridge must use the same baud as the firmware.
+The firmware has one UART transmit signal. USB serial and the soldered MIDI circuit are electrical listeners on that same signal; they are not independently clocked ports. The default 31,250-baud image is therefore the only profile intended to serve both at once. A host bridge must use the same baud as the firmware. OpenTheremin Bridge supports both conservative three-byte-only and standard variable-length profiles.
 
 ## Timing and interrupt architecture
 
@@ -35,11 +35,11 @@ MIDI serial uses 8N1 framing, or ten wire bits per byte.
 | Twelve-byte expressive burst | 3.84 ms | 3.20 ms | 85% |
 | Eighteen-byte legato transition | 5.76 ms | 5.12 ms | 128% |
 
-The wait estimate assumes the UART is initially idle and can hold one byte in its shift register plus one in its data register, so the foreground wait is approximately `(bytes - 2) * 320 microseconds`. Actual alignment can add or remove part of one byte time. At 115,200 baud a byte is about 86.8 microseconds and a three-byte message about 0.26 ms, before CH340, operating-system and Java bridge latency.
+The wait estimate assumes the UART is initially idle and can hold one byte in its shift register plus one in its data register, so the foreground wait is approximately `(bytes - 2) * 320 microseconds`. Actual alignment can add or remove part of one byte time. At 115,200 baud a byte is about 86.8 microseconds and a three-byte message about 0.26 ms, before CH340, operating-system and host-bridge latency.
 
 Filling a scheduler window does not corrupt an in-flight MIDI message. The polling writer waits for room, bytes leave in order, and INT1 continues to run. There is no software transmit queue that can overflow. The cost is freshness: elapsed scheduler periods collapse into one later update, capture handoffs retain the newest available period, and change-only CC/bend output can skip intermediate hand positions. A long expressive burst can therefore delay the next decision or miss a very short threshold crossing. Note Off and panic messages must remain highest priority in any future output-budget work.
 
-For the default two-CC profile, the six-byte worst case fits comfortably inside one scheduler interval. Reducing the interval would raise wire occupancy without producing more useful 7-bit controller states. Native Channel Pressure and 14-bit rod pairs need a separate stress test because they add bytes and are not part of the bridge-safe default.
+For the default two-CC profile, the six-byte worst case fits comfortably inside one scheduler interval. Reducing the interval would raise wire occupancy without producing more useful 7-bit controller states. Variable-length Channel Pressure and 14-bit rod pairs need a separate stress test because they add bytes and are not part of the bridge-safe default.
 
 ## Automated matrix
 
@@ -56,7 +56,7 @@ npm --prefix tests test
 
 The verified CI combination is Node.js 20.19, Arduino CLI 1.5.1 and Arduino AVR Boards 1.8.8. The runner builds all four profiles under `tests/.build/`, then executes the EEPROM, MIDI-state, framing and phase-sweep cases. Set the `ARDUINO_CLI` environment variable to the full executable path when `arduino-cli` is not on `PATH`. To validate already-built images, run `npm --prefix tests run test:prebuilt -- --build-root <directory>` with profile subdirectories named `default`, `audio`, `usb115` and `native-din`.
 
-| Scenario | Shared 31250 | Native DIN | USB 115 | Audio enabled |
+| Scenario | Shared 31250 | Variable MIDI | USB 115 | Audio enabled |
 |---|:---:|:---:|:---:|:---:|
 | Build, flash/RAM report and startup | Required | Required | Required | Required |
 | Fresh EEPROM defaults: channel 2, CC7, CC18, no notes | Required | Required | Required | Required |
@@ -89,8 +89,8 @@ AVR8js is useful for instruction timing and deterministic register behavior, but
 - the real 31.25 kHz external clock's jitter, duty cycle or absence;
 - physical pot end stops, ADC noise or whether a worn pot reaches the final eight counts;
 - DAC settling, shared-LDAC analog behavior, CV accuracy or audible output quality;
-- CH340 buffering, Windows COM-port scheduling, Java bridge behavior or loopMIDI latency;
+- CH340 buffering, Windows COM-port scheduling, host-bridge behavior or loopMIDI latency;
 - the soldered current-loop circuit, resistor values, connector pinout, cable direction, optocoupler threshold or Roland interface settings;
 - a true power cut during an EEPROM cell write, except for explicitly injected byte-level torn-write states.
 
-The physical worksheet is therefore a merge and release gate, not optional corroboration: [hardware-smoke-test.md](hardware-smoke-test.md).
+The applicable rows of the physical worksheet are therefore a merge and release gate, not optional corroboration: [hardware-smoke-test.md](hardware-smoke-test.md). A USB/loopMIDI pre-release may leave physical DIN explicitly unverified; any claim of DIN support requires the DIN rows to pass.

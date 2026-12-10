@@ -10,12 +10,13 @@
 #define OT_MIDI_BAUD 31250UL
 #endif
 #if OT_MIDI_BAUD != 115200UL && OT_MIDI_BAUD != 57600UL && OT_MIDI_BAUD != 31250UL
-#error "Select 115200 or 57600 for the USB serial bridge, or 31250 for DIN."
+#error "OT_MIDI_BAUD must be 31250, 57600, or 115200."
 #endif
 
-// Three-byte serial bridges such as SpikenzieLabs cannot frame the two-byte
-// MIDI channel-pressure message. This MIDI branch defaults to bridge-safe
-// framing at every baud. A true DIN build must explicitly set this to 0.
+// Legacy fixed-three-byte serial bridges cannot frame the two-byte MIDI
+// channel-pressure message. The Rust OpenTheremin Bridge and standard DIN MIDI
+// handle variable message lengths correctly. Keep 1 for the conservative first
+// controller release; set 0 only with a standards-aware receiver/bridge.
 #ifndef OT_MIDI_THREE_BYTE_ONLY
 #define OT_MIDI_THREE_BYTE_ONLY 1
 #endif

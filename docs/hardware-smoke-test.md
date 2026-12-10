@@ -28,7 +28,7 @@ Complete this worksheet on an OpenTheremin V4 before merging the controller cand
 - [ ] The theremin transmit signal goes to MIDI OUT and the interface connection is MIDI IN. No external voltage is driven into the ATmega328P TX pin.
 - [ ] The physical circuit and connector pinout have been checked against the [GaudiLabs V4 MIDI interface notes](https://www.gaudi.ch/OpenTheremin/index.php/opentheremin-v4/midi-interface), not inferred only from a cable label.
 - [ ] For a V4.5 J3 breakout, the intended MCU transmit signal is J3 pin 6, labelled `RXD` from the CH340 side; J3 pin 4 is MCU receive. Record a continuity check if this breakout is used.
-- [ ] MIDI-OX, Arduino Serial Monitor and the Java bridge are not competing for the same COM port.
+- [ ] MIDI-OX, Arduino Serial Monitor and legacy serial converters are not competing with OpenTheremin Bridge for the same COM port.
 - [ ] The release candidate is compiled for the classic 16 MHz Arduino Uno target, not merely uploaded to a bare Uno for functional testing.
 
 Do not infer that a silent DIN port is a firmware failure until the TX pin has been observed. The USB and physical paths share firmware bytes but have different electrical and host-side failure modes.
@@ -51,7 +51,13 @@ OT_MUTE_AUDIO=1
 
 ## B. USB serial path at 31,250
 
-Configure SpikenzieLabs Serial MIDI Converter for the board's COM port at **31,250 baud**, with its output directed to a dedicated loopMIDI port. If the installed CH340 driver or bridge cannot open 31,250, record that as a host-path limitation and continue with the physical TX/DIN checks; do not silently substitute 115,200 while testing the same image.
+Start a dedicated loopMIDI port and run [OpenTheremin Bridge](https://github.com/fantuz/OpenTheremin-Bridge) against the board's COM port at **31,250 baud**. Its default asserted-DTR policy matches Arduino/Processing behavior; opening COM normally resets the controller once, and the 1.5-second startup grace discards that transient. Record the bridge version or commit. If the CH340 driver or bridge cannot open 31,250, record that as a host-path limitation; do not silently substitute 115,200 while testing the same image.
+
+```powershell
+opentheremin-bridge run --serial COM11 --baud 31250 --midi-out "loopMIDI Port" --monitor decoded
+```
+
+Decoded monitoring is for this diagnostic worksheet. Use `--monitor off` (the default) during normal performance.
 
 - [ ] MIDI-OX receives from the virtual port and channel messages are visible.
 - [ ] From PLAY, one short Function-button tap enters MUTE.
@@ -70,7 +76,7 @@ This panic test does not depend on antenna calibration or controller motion. If 
 
 ## C. Physical MIDI OUT in parallel
 
-Leave the USB serial monitor running if the host permits it. Connect the theremin MIDI OUT to the selected interface MIDI IN. On a Roland UM-3G, set the relevant THRU switch so the computer captures that input rather than bypassing it.
+Leave OpenTheremin Bridge running on the USB path. Connect the theremin MIDI OUT to the selected interface MIDI IN. On a Roland UM-3G, set the relevant THRU switch so the computer captures that input rather than bypassing it.
 
 - [ ] The same short MUTE tap produces `91 nn 00`, `B1 7B 00`, `B1 78 00` on the DIN interface.
 - [ ] The USB-derived and DIN-derived captures have the same bytes and order. Their host timestamps need not match exactly.
@@ -131,26 +137,26 @@ Choose a harmless, observable setting change and record it: ____________________
 
 Endpoint snapping is not part of this candidate. If either pot cannot reach the final eight ADC counts, record its observed endpoint and treat that as evidence for the tracked endpoint-tolerance improvement; do not broaden the gesture during a release test. Any future tolerance must retain opposing-rail directionality and leave center/center as no-save.
 
-## G. Optional native-DIN expressive profile
+## G. Optional standards-aware variable-length profile
 
-Flash a separately labelled image with `OT_MIDI_BAUD=31250`, `OT_MIDI_THREE_BYTE_ONLY=0`, `OT_MUTE_AUDIO=1`. Disconnect a three-byte-only serial bridge from the interpretation path.
+Flash a separately labelled image with `OT_MIDI_BAUD=31250`, `OT_MIDI_THREE_BYTE_ONLY=0`, `OT_MUTE_AUDIO=1`. Use OpenTheremin Bridge for the USB path; disconnect every legacy converter that groups bytes in threes. Test USB and physical DIN as separate rows because successful USB framing does not validate the soldered circuit.
 
-- [ ] Standard DIN CC, Note and Pitch Bend messages still decode.
-- [ ] Enable aftertouch in lifecycle sector 4; the DIN monitor receives two-byte Channel Pressure `D1 vv` on channel 2.
-- [ ] A valid message following Channel Pressure remains correctly framed by the DIN receiver.
+- [ ] USB through OpenTheremin Bridge decodes standard CC, Note, Pitch Bend and two-byte Channel Pressure.
+- [ ] Enable aftertouch in lifecycle sector 4; the USB monitor receives `D1 vv` on channel 2 and the following message remains correctly framed.
+- [ ] If physical MIDI OUT support is claimed, repeat the same checks independently through the DIN receiver.
 - [ ] Sustained 14-bit rod and expressive lifecycle motion does not lose Note Off or panic messages.
 
-This profile proves native variable-length MIDI only. It does not change the shared electrical UART into two independent transports.
+This profile proves standard variable-length framing only on each path actually tested. It does not change the shared electrical UART into two independently clocked transports.
 
 ## H. Optional USB-only 115,200 diagnostic
 
-Flash a separately labelled image with `OT_MIDI_BAUD=115200`, keep `OT_MIDI_THREE_BYTE_ONLY=1`, and configure the Java bridge to 115,200.
+Flash a separately labelled image with `OT_MIDI_BAUD=115200`, keep `OT_MIDI_THREE_BYTE_ONLY=1`, and configure OpenTheremin Bridge to the same baud. A Java-converter comparison may be recorded separately as legacy evidence.
 
 - [ ] The USB-derived panic and CC messages match the default profile.
 - [ ] End-to-end event latency is measured with the same host, bridge and monitor: ____________________.
 - [ ] The test report states that the soldered MIDI OUT is intentionally invalid as DIN MIDI at this baud.
 
-Do not compare the 115,200 wire time alone with DIN. CH340 buffering, Windows scheduling, Java processing and virtual-port latency are part of the measured USB route.
+Do not compare the 115,200 wire time alone with DIN. CH340 buffering, Windows scheduling, bridge processing and virtual-port latency are part of the measured USB route.
 
 ## Result and evidence
 
@@ -162,7 +168,8 @@ Do not compare the 115,200 wire time alone with DIN. CH340 buffering, Windows sc
 | Calibration / default CCs | Pass / Fail | |
 | Menu and lifecycle | Pass / Fail | |
 | Save / power cycle | Pass / Fail | |
-| Native DIN expressive | Pass / Fail / Not run | |
+| Variable-length USB bridge | Pass / Fail / Not run | |
+| Variable-length physical DIN | Pass / Fail / Not fitted | |
 | USB-only 115,200 | Pass / Fail / Not run | |
 
 Overall decision: **PASS / FAIL / CONDITIONAL**

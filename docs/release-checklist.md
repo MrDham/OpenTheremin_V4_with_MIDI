@@ -39,6 +39,10 @@ Record these in a text manifest distributed with the release:
 | Flash / static RAM per image | |
 | Regression command and result | |
 | Physical board / test worksheet | |
+| Paired bridge repository / tag / commit | |
+| Bridge executable SHA-256 and command line | |
+| Windows / CH340 driver / loopMIDI versions | |
+| MIDI capture / evidence reference | |
 | SHA-256 per published file | |
 
 - [ ] Build in a new empty output directory.
@@ -51,9 +55,9 @@ Record these in a text manifest distributed with the release:
 
 | Image | Required for normal release | Required verification |
 |---|:---:|---|
-| Bridge-safe controller, 31,250, audio muted | Yes | Full emulator matrix and physical USB/DIN worksheet |
-| Native DIN, 31,250, variable-length MIDI | Optional | Emulator variable-length framing and physical DIN/Channel Pressure test |
-| USB-only diagnostic, 115,200, audio muted | Optional | Emulator profile and physical USB/Java-bridge comparison; label **not DIN-compatible** |
+| Bridge-safe controller, 31,250, audio muted | Yes | Full emulator matrix and physical USB worksheet; DIN rows only when DIN support is claimed |
+| Standards-aware, 31,250, variable-length MIDI | Optional | Emulator variable-length framing plus OpenTheremin Bridge test; separate physical DIN/Channel Pressure test when claimed |
+| USB-only diagnostic, 115,200, audio muted | Optional | Emulator profile and physical USB/host-bridge comparison; label **not DIN-compatible** |
 | Bridge-safe, 31,250, audio enabled | Optional | Audio-enabled ISR/LDAC phase sweep and physical audio regression |
 
 - [ ] The regression matrix in [verification.md](verification.md) is complete for every published image.
@@ -68,7 +72,8 @@ Record these in a text manifest distributed with the release:
 - [ ] README lineage points to GaudiLabs -> fantuz for reference and GaudiLabs -> MrDham -> fantuznet for the product.
 - [ ] README defaults match the source definitions and static initializers.
 - [ ] Timing figures match the compiler/core used for the release or are clearly labelled as earlier measurements.
-- [ ] USB serial 31,250, native DIN 31,250 and USB-only 115,200 are not described as interchangeable.
+- [ ] USB serial 31,250, physical DIN 31,250 and USB-only 115,200 are not described as interchangeable.
+- [ ] Release notes name the exact compatible OpenTheremin Bridge tag and commit; they do not depend on `latest`.
 - [ ] Known hardware limitations and unverified claims are listed in the release notes.
 - [ ] Endpoint tolerance, calibration-block integrity and output-budget improvements remain tracked as follow-up work unless they were implemented and physically verified in this release.
 
@@ -100,7 +105,7 @@ Suggested unambiguous filenames are:
 
 ```text
 OpenThereminV4-controller-31250-bridge3-muted-<version>.hex
-OpenThereminV4-controller-31250-native-midi-muted-<version>.hex
+OpenThereminV4-controller-31250-variable-midi-muted-<version>.hex
 OpenThereminV4-controller-115200-usb3-muted-<version>.hex
 OpenThereminV4-controller-31250-bridge3-audio-<version>.hex
 OpenThereminV4-controller-<version>-manifest.txt
@@ -111,7 +116,8 @@ SHA256SUMS
 
 - [ ] Product PR review is complete and required checks pass.
 - [ ] No unresolved correctness issue can leave a note active on the wrong channel, corrupt MIDI framing, invalidate calibration recovery or exceed the 32-microsecond sample window.
-- [ ] At least one representative OpenTheremin V4 passes the default 31,250 USB serial and physical DIN tests, or the release is explicitly limited to the path actually tested.
+- [ ] At least one representative OpenTheremin V4 passes the default 31,250 USB serial test through the paired bridge.
+- [ ] Physical DIN passes its independent rows before release notes claim DIN support; otherwise the pre-release explicitly marks it unverified.
 - [ ] A save/power-cycle test passes on hardware without changing the intended user's configuration unexpectedly.
 - [ ] Release assets are rebuilt from the tagged clean commit and their checksums match the manifest.
 - [ ] The tag and release notes are reviewed before publication.

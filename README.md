@@ -1,13 +1,33 @@
 # OPEN THEREMIN V4 
 # MIDI controller firmware for rekordbox
 
-This branch builds on [MrDham V2.1](https://github.com/MrDham/OpenTheremin_V4_with_MIDI/releases/tag/V2.1). On a board without a configuration saved by this firmware, the loop sends CC7 and the rod sends CC18 on channel 2. Each sends a single 7-bit value when it changes. The rod follows musical pitch, so its usable CC range depends on tuning and register. Legacy V2 MIDI settings are deliberately erased on first boot while the antenna calibration is preserved.
+This repository belongs to the MIDI-product lineage, not the reference-firmware lineage:
+
+- [GaudiLabs/OpenThereminV4](https://github.com/GaudiLabs/OpenThereminV4) -> [fantuz/OpenThereminV4](https://github.com/fantuz/OpenThereminV4) is the reference line used to compare GaudiLabs hardware, calibration and later firmware changes.
+- [GaudiLabs/OpenThereminV4](https://github.com/GaudiLabs/OpenThereminV4) -> [MrDham/OpenTheremin_V4_with_MIDI](https://github.com/MrDham/OpenTheremin_V4_with_MIDI) -> [fantuznet/OpenTheremin_V4_with_MIDI](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI) is the MIDI-product line intended for the controller build.
+
+The controller candidate is tracked in [fantuznet product PR #1](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/pull/1). Until that PR is merged and passes a physical-board smoke test, the product repository's default branch remains the released MrDham-derived baseline. The two lines should stay separate: selected GaudiLabs fixes can be reviewed and ported, but merging the divergent histories wholesale would also import different calibration and serial-output behavior.
+
+This candidate builds on [MrDham V2.1](https://github.com/MrDham/OpenTheremin_V4_with_MIDI/releases/tag/V2.1). With no valid v2 settings record, its exact runtime defaults are:
+
+| Setting | Default |
+|---|---|
+| Register / timbre | Center register / first wavetable |
+| MIDI channel | Channel 2 (status low nibble `1`) |
+| Note lifecycle | Aftertouch off, legato off, pitch bend off |
+| Pitch-bend range | 48 semitones, stored but inactive while pitch bend is off |
+| Trigger / velocity | 127, which disables Note On and Pitch Bend output |
+| Loop antenna | CC7, one 7-bit value when it changes |
+| Rod antenna | CC18, one 7-bit value when it changes; range follows pitch, tuning and register |
+| Audio | Muted controller build |
+
+The corresponding build defaults are `OT_MIDI_BAUD=31250`, `OT_MIDI_THREE_BYTE_ONLY=1` and `OT_MUTE_AUDIO=1`. Legacy V2 MIDI settings are deliberately erased on first boot while the antenna calibration is preserved. A valid v2 record overrides the runtime table, so a previously saved setup can produce different messages.
 
 The default build sends one shared **31,250 baud** stream to the CH340 USB serial input and a correctly wired physical MIDI OUT. It is safe for the SpikenzieLabs Serial MIDI Converter because it emits complete three-byte serial groups and suppresses the two-byte MIDI Channel Pressure message.
 
 `OT_MUTE_AUDIO=1` is also the default. The audio DAC is held at its silent midpoint and wavetable generation is removed from the sample interrupt. Antenna sensing, MIDI, CV, gate, calibration and shared LDAC timing remain active. Set it to 0 in `build.h` to restore normal theremin audio and audible calibration prompts.
 
-The [firmware comparison and timing measurements](docs/firmware-review.md) cover the GaudiLabs and MIDI histories, Arduino builds and simulated UART output.
+The [firmware comparison and timing measurements](docs/firmware-review.md) cover the GaudiLabs and MIDI histories, Arduino builds and simulated UART output. Use the [verification matrix](docs/verification.md) to distinguish emulator evidence from hardware evidence, the [physical smoke-test worksheet](docs/hardware-smoke-test.md) for a board test, and the [release checklist](docs/release-checklist.md) before merging or publishing binaries.
 
 ### First test on Windows
 
@@ -122,11 +142,15 @@ It works like the CC assigned to the antenna except that the CC covers the full 
 
 Channel Pressure is a two-byte MIDI message. It is intentionally suppressed while `OT_MIDI_THREE_BYTE_ONLY` is 1 because the SpikenzieLabs bridge groups serial input in threes. Physical DIN still receives every emitted Note, CC and Pitch Bend message. Set the option to 0 only for a DIN-only transport that understands standard variable-length MIDI.
 
+For rekordbox, Channel Pressure has no automatic audio-FX meaning. Its documented MIDI Learn path is CC-oriented, so pressure is useful only if the particular target explicitly learns or accepts a `Dn vv` message. A future rekordbox-focused option should expose the same upper-half response as an ordinary assignable CC instead. Native DIN pressure remains valuable for synthesizers; the bridge-safe default continues to suppress it.
+
 MUTE CAPACITIVE BUTTON: 
 
 Sends current NOTE OFF, ALL NOTE OFF and ALL SOUND OFF messages on selected channel so as no sound survives to "mute order" and keep the theremin in mute state (no sound and no MIDI massages) until it is pushed again. 
 
 ### Settings
+
+The original MrDham eight-position menu arrangement is intentionally preserved. The Register knob selects one of the eight sectors and the Timbre knob changes that sector's value. A selector move must cross a 32-ADC-count threshold; data-knob changes continue to use the last selector position that crossed that threshold, which reduces accidental writes into a neighboring sector. This is hysteresis, not a change to the menu labels or values.
  
  "Register" pot becomes "Selected Parameter" pot and have 8 positions. 
  
@@ -234,6 +258,8 @@ You can perform calibration with or without saving your configuration (in both c
 
 Settings use two alternating EEPROM records with a schema version, sequence number, semantic checks and CRC-16. A save invalidates the destination, writes its complete body, commits its magic bytes last, then reads it back and invalidates it again if verification fails. If power fails during a later save, the previous valid record is retained. Old MrDham/V2 settings at bytes 12–31 are erased to `0xFF`; calibration values at bytes 0–11 are not erased.
 
+The v2 record protects controller settings only. The 12-byte legacy calibration block at bytes 0–11 retains the original unversioned layout and has no CRC or semantic validation. Preserving it avoids forcing every existing instrument to recalibrate, but a corrupted or incompatible calibration block is outside the v2 fallback guarantee. If calibration behavior is implausible, perform a fresh calibration before diagnosing MIDI mapping.
+
 How to save configuration during calibration:
 
  1. Turn Volume full left
@@ -248,6 +274,8 @@ How to save configuration during calibration:
 
 Keep Pitch and Volume centered to perform calibration without saving configuration. 
 
+The current save test is deliberately strict: the sampled 10-bit Volume value must be below 8 and Pitch must be above 1015 when long-press calibration starts. There is no endpoint snapping in this candidate. A future endpoint-snap change may make worn or imperfect pots easier to use, but it must be measured on real boards and must continue to require the two opposing rails; ordinary center/center calibration must never become a save gesture.
+
 ### Audio output 
 
 Audio is muted in the default controller build. U6 is initialized to its 2048 midpoint and receives no play-mode waveform writes. This greatly reduces flash use and sample-interrupt work. Set `OT_MUTE_AUDIO` to 0 and rebuild for the original audio behavior. Calibration remains functional in muted mode, but its countdown tones are silent; use the LEDs for status.
@@ -257,7 +285,7 @@ Audio is muted in the default controller build. U6 is initialized to its 2048 mi
 CV GATE processing from antennas to output jacks is the same as in classic open theremin V4. I just increased precision of associated mathematics to follow more accurately audio and MIDI frequency so as you can control your analog devices and MIDI devices side by side. 
 
 ### Need some support ? 
-Please log bugs, requests and questions at https://github.com/MrDham/OpenTheremin_V4_with_MIDI/issues
+For this product line, log bugs, requests and test results in [fantuznet/OpenTheremin_V4_with_MIDI](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/issues). Upstream behavior can still be compared with the MrDham and GaudiLabs trackers.
 
 ### Any questions about MIDI and theremins ?
 The answer is probably there: https://app.box.com/s/s3yx1ro1v8ay061626wy09vmbo7do23q 

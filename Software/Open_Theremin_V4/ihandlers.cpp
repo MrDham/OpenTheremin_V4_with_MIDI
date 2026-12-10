@@ -5,14 +5,15 @@
 #include "timer.h"
 #include "build.h"
 
-#include "theremin_sintable.c"
-#include "theremin_sintable2.c"
-#include "theremin_sintable3.c"
-#include "theremin_sintable4.c"
-#include "theremin_sintable5.c"
-#include "theremin_sintable6.c"
-#include "theremin_sintable7.c"
-#include "theremin_sintable8.c"
+#if !OT_MUTE_AUDIO
+  #include "theremin_sintable.c"
+  #include "theremin_sintable2.c"
+  #include "theremin_sintable3.c"
+  #include "theremin_sintable4.c"
+  #include "theremin_sintable5.c"
+  #include "theremin_sintable6.c"
+  #include "theremin_sintable7.c"
+  #include "theremin_sintable8.c"
 
 const int16_t *const wavetables[] = { //Fixed following a suggestion by Michael Freitas, does not need to be in PROGMEM
     sine_table,
@@ -25,6 +26,7 @@ const int16_t *const wavetables[] = { //Fixed following a suggestion by Michael 
     sine_table8};
 
 static const uint32_t MCP_DAC_BASE = 2048;
+#endif
 
 #define INT0_STATE (PIND & (1 << PORTD2))
 #define PC_STATE (PINB & (1 << PORTB0))
@@ -43,6 +45,7 @@ volatile uint16_t vPointerIncrement = 0;
 volatile uint16_t pitch = 0;           // Pitch value
 volatile uint16_t pitch_counter = 0;   // Pitch counter
 volatile uint16_t pitch_counter_l = 0; // Last value of pitch counter
+static uint16_t pending_pitch = 0;     // Staged until the input is debounced
 
 volatile bool volumeValueAvailable = 0; // Volume read flag
 volatile bool pitchValueAvailable = 0;  // Pitch read flag
@@ -52,6 +55,7 @@ volatile uint16_t vol; // Volume value
 volatile uint16_t vol_counter = 0;
 volatile uint16_t vol_counter_i = 0; // Volume counter
 volatile uint16_t vol_counter_l;     // Last value of volume counter
+static uint16_t pending_vol = 0;     // Staged until the input is debounced
 
 volatile int16_t pitchCV;              // Pitch CV value
 volatile uint16_t volCV;                // Volume CV value
@@ -63,7 +67,9 @@ volatile uint16_t timer_overflow_counter; // counter for frequency measurement
 
 volatile uint8_t vWavetableSelector = 0; // wavetable selector
 
-static volatile uint16_t pointer = 0;               // Table pointer
+#if !OT_MUTE_AUDIO
+static uint16_t pointer = 0; // DDS phase, owned by INT1
+#endif
 static volatile uint8_t debounce_p, debounce_v = 0; // Counters for debouncing
 
 void ihInitialiseTimer()
@@ -75,7 +81,9 @@ void ihInitialiseTimer()
 
   TCCR0A = 3; //Arduino Default: Fast PWM
   TCCR0B = 3; //Arduino Default: clk I/O /64 (From prescaler)
-  TIMSK0 = 1; //Arduino Default: TOIE0: Timer/Counter0 Overflow Interrupt Enable
+  // millis(), micros() and delay() are unused during play. Leave Timer0 running
+  // for its normal pin behavior without letting its overflow ISR delay audio.
+  TIMSK0 = 0;
 }
 
 void ihInitialiseInterrupts()
@@ -92,6 +100,11 @@ void ihInitialisePitchMeasurement() //Measurement of variable frequency oscillat
   EIMSK = 0;             // Disable External Interrupts
   TCCR1A = 0;            //Normal port operation Timer 1
   TIMSK1 = (1 << TOIE1); //Timer/Counter1, Overflow Interrupt Enable
+
+  // Pitch calibration uses Arduino delay(), so restore its Timer0 timebase.
+  TCCR0A = 3;
+  TCCR0B = 3;
+  TIMSK0 = (1 << TOIE0);
 }
 
 void ihInitialiseVolumeMeasurement() //Measurement of variable frequency oscillator on Timer 0
@@ -112,7 +125,7 @@ void ihInitialiseVolumeMeasurement() //Measurement of variable frequency oscilla
 /* Externaly generated 31250 Hz Interrupt for WAVE generator (32us) */
 ISR(INT1_vect)
 {
-// Interrupt takes up normally 14us but can take up to 22us when interrupted by another interrupt.
+// An already-running UART or timer ISR can delay entry. Keep work within one sample.
 
 // Added by ThF 20200419
 #ifdef TH_DEBUG
@@ -122,6 +135,7 @@ ISR(INT1_vect)
   // Latch previously written DAC value:
   SPImcpDAClatch();
 
+#if !OT_MUTE_AUDIO
   int16_t waveSample;
   uint32_t scaledSample = 0;
   uint16_t offset = (uint16_t)(pointer >> 6) & 0x3ff;
@@ -135,38 +149,47 @@ ISR(INT1_vect)
   SPImcpDACsend(scaledSample + MCP_DAC_BASE); //Send result to Digital to Analogue Converter (audio out) (5.5 us)
   // move on:
   pointer += vPointerIncrement; // increment table pointer
+#endif
 
   incrementTimer(); // update 32us timer
   incrementMidiTimer();           // update 32us miditimer
 
 
+  // Input-edge ISRs reset these counters between sample interrupts.
+  // Within this non-nested ISR a single snapshot per input is sufficient.
+  uint8_t pitchSamples = debounce_p;
   if (PC_STATE)
-    debounce_p++;
-  if (debounce_p == 3)
+    debounce_p = ++pitchSamples;
+  if (pitchSamples == 3)
   {
-    pitch_counter = ICR1;                      // Get Timer-Counter 1 value
-    pitch = (pitch_counter - pitch_counter_l); // Counter change since last interrupt -> pitch value
-    pitch_counter_l = pitch_counter;           // Set actual value as new last value
-  };
-
-  if (debounce_p == 5)
+    const uint16_t captured = ICR1;
+    pitch_counter = captured;
+    pending_pitch = captured - pitch_counter_l;
+    pitch_counter_l = captured;
+  }
+  else if (pitchSamples == 5)
   {
+    // Publish the value and readiness together from this non-nested ISR.
+    pitch = pending_pitch;
     pitchValueAvailable = true;
-  };
+  }
 
+  uint8_t volumeSamples = debounce_v;
   if (INT0_STATE)
-    debounce_v++;
-  if (debounce_v == 3)
+    debounce_v = ++volumeSamples;
+  if (volumeSamples == 3)
   {
-    vol_counter = vol_counter_i;         // Get Timer-Counter 1 value
-    vol = (vol_counter - vol_counter_l); // Counter change since last interrupt
-    vol_counter_l = vol_counter;         // Set actual value as new last value
-  };
-
-  if (debounce_v == 5)
+    const uint16_t captured = vol_counter_i;
+    vol_counter = captured;
+    pending_vol = captured - vol_counter_l;
+    vol_counter_l = captured;
+  }
+  else if (volumeSamples == 5)
   {
+    // Publish the value and readiness together from this non-nested ISR.
+    vol = pending_vol;
     volumeValueAvailable = true;
-  };
+  }
   // Output CV only if new values available
   /* 
  * At the very end to limit potential interference with sound generation

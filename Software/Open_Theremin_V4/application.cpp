@@ -7,6 +7,7 @@
 #include "ihandlers.h"
 #include "timer.h"
 #include "EEPROM.h"
+#include <stddef.h>
 
 // Accelerate calibration.
 // In some electromagnetic variable environment (e.g. a very noodling eurorack) you might be calibrating often and maybe want it done fast.
@@ -33,8 +34,41 @@ const int16_t PitchFreqOffset = 700;
 const int16_t VolumeFreqOffset = 700;
 const int8_t HYST_VAL = 140;
 
-const uint16_t EEPROM_MAGIC_NUMBER = 0x5555;
-const uint16_t EEPROM_VERSION_NUMBER = 1;
+static const int LEGACY_SETTINGS_FIRST = 12;
+static const int LEGACY_SETTINGS_LAST = 31;
+static const int SETTINGS_SLOT_A = 32;
+static const int SETTINGS_SLOT_B = 64;
+static const uint32_t SETTINGS_MAGIC = 0x324D544FUL; // EEPROM bytes: "OTM2"
+static const uint8_t SETTINGS_VERSION = 2;
+
+struct __attribute__((packed)) SettingsPayload
+{
+  uint8_t registerValue;
+  uint8_t wavetable;
+  uint8_t midiChannel;
+  uint8_t bendRange;
+  uint8_t trigger;
+  uint8_t aftertouch;
+  uint8_t legato;
+  uint8_t pitchBend;
+  uint8_t loopCc;
+  uint8_t rodCc;
+  uint8_t rodCcLow;
+  uint32_t rodScale;
+};
+
+struct __attribute__((packed)) SettingsRecord
+{
+  uint32_t magic;
+  uint8_t version;
+  uint8_t payloadSize;
+  uint16_t sequence;
+  SettingsPayload payload;
+  uint16_t crc;
+};
+
+static_assert(sizeof(SettingsPayload) == 15, "Unexpected settings payload layout");
+static_assert(sizeof(SettingsRecord) == 25, "Unexpected settings record layout");
 
 #ifdef _FAST_CALL
 static int16_t ever_calibrated = 0;
@@ -81,14 +115,28 @@ static uint8_t registerValue = 2;
 static uint8_t midi_channel = 1;
 static uint8_t old_midi_channel = 1;
 static uint8_t midi_bend_range = 48;
-static uint8_t midi_volume_trigger = 0;
-static uint8_t flag_aftertouch_on = 1;
-static uint8_t flag_legato_on = 1;
-static uint8_t flag_pitch_bend_on = 1;
+// Two independent three-byte CCs until a saved MIDI configuration is loaded.
+static uint8_t midi_volume_trigger = 127;
+static uint8_t flag_aftertouch_on = 0;
+static uint8_t flag_legato_on = 0;
+static uint8_t flag_pitch_bend_on = 0;
 static uint8_t loop_midi_cc = 7;
-static uint8_t rod_midi_cc = 255; 
+static uint8_t rod_midi_cc = 18;
 static uint8_t rod_midi_cc_lo = 255; 
 static uint32_t rod_cc_scale = 128;
+
+// Controller values are cached to avoid flooding the UART. Configuration
+// changes need one explicit snapshot even when the player's hands are still.
+static bool refresh_midi_loop_cc = true;
+static bool refresh_midi_rod_cc = true;
+static bool refresh_midi_aftertouch = true;
+
+static inline void requestMidiControllerRefresh()
+{
+  refresh_midi_loop_cc = true;
+  refresh_midi_rod_cc = true;
+  refresh_midi_aftertouch = true;
+}
 
 // tweakable paramameters
 #define VELOCITY_SENS  11 // How easy it is to reach highest velocity (127). Something betwen 5 and 12.
@@ -100,6 +148,135 @@ static uint16_t old_data_pot_value = 0;
 
 static uint16_t param_pot_value = 0; 
 static uint16_t old_param_pot_value = 0; 
+
+static bool midiBendRangeIsValid(uint8_t value)
+{
+  switch (value)
+  {
+    case 1:
+    case 2:
+    case 4:
+    case 5:
+    case 7:
+    case 12:
+    case 24:
+    case 48:
+      return true;
+    default:
+      return false;
+  }
+}
+
+static bool midiCcIsValid(uint8_t value)
+{
+  return value < 128 || value == 255;
+}
+
+static bool midiCcPairIsValid(uint8_t high, uint8_t low)
+{
+  if (!midiCcIsValid(high) || !midiCcIsValid(low)) return false;
+  if (high == 255) return low == 255;
+  return low == 255 || (high < 32 && low == high + 32);
+}
+
+static uint16_t settingsCrc16(const uint8_t *data, size_t length)
+{
+  uint16_t crc = 0xFFFF;
+  while (length-- != 0)
+  {
+    crc ^= (uint16_t)(*data++) << 8;
+    for (uint8_t bit = 0; bit < 8; ++bit)
+    {
+      crc = (crc & 0x8000) ? (crc << 1) ^ 0x1021 : crc << 1;
+    }
+  }
+  return crc;
+}
+
+static uint16_t settingsRecordCrc(const SettingsRecord &record)
+{
+  const size_t first = offsetof(SettingsRecord, version);
+  const size_t last = offsetof(SettingsRecord, crc);
+  return settingsCrc16(reinterpret_cast<const uint8_t *>(&record) + first, last - first);
+}
+
+static bool settingsPayloadIsValid(const SettingsPayload &settings)
+{
+  return settings.registerValue >= 1 && settings.registerValue <= 3
+      && settings.wavetable < 8
+      && settings.midiChannel < 16
+      && midiBendRangeIsValid(settings.bendRange)
+      && settings.trigger < 128
+      && settings.aftertouch <= 1
+      && settings.legato <= 1
+      && settings.pitchBend <= 1
+      && midiCcIsValid(settings.loopCc)
+      && midiCcPairIsValid(settings.rodCc, settings.rodCcLow)
+      && settings.rodScale >= 1 && settings.rodScale <= 128;
+}
+
+static bool readSettingsRecord(int address, SettingsRecord &record)
+{
+  EEPROM.get(address, record);
+  return record.magic == SETTINGS_MAGIC
+      && record.version == SETTINGS_VERSION
+      && record.payloadSize == sizeof(SettingsPayload)
+      && record.crc == settingsRecordCrc(record)
+      && settingsPayloadIsValid(record.payload);
+}
+
+static bool settingsSequenceIsNewer(uint16_t first, uint16_t second)
+{
+  return (int16_t)(first - second) > 0;
+}
+
+static void eraseLegacySettings()
+{
+  for (int address = LEGACY_SETTINGS_FIRST; address <= LEGACY_SETTINGS_LAST; ++address)
+  {
+    EEPROM.update(address, 0xFF);
+  }
+}
+
+static void applySettings(const SettingsPayload &settings)
+{
+  registerValue = settings.registerValue;
+  vWavetableSelector = settings.wavetable;
+  midi_channel = settings.midiChannel;
+  old_midi_channel = midi_channel;
+  midi_bend_range = settings.bendRange;
+  midi_volume_trigger = settings.trigger;
+  flag_aftertouch_on = settings.aftertouch;
+  flag_legato_on = settings.legato;
+  flag_pitch_bend_on = settings.pitchBend;
+  loop_midi_cc = settings.loopCc;
+  rod_midi_cc = settings.rodCc;
+  rod_midi_cc_lo = settings.rodCcLow;
+  rod_cc_scale = settings.rodScale;
+}
+
+static void midiUartBegin()
+{
+  UCSR0B = 0;
+#if OT_MIDI_BAUD == 57600UL
+  // Match Arduino HardwareSerial's 16 MHz compatibility exception.
+  const uint16_t baudSetting = (F_CPU / 8 / OT_MIDI_BAUD - 1) / 2;
+  UCSR0A = 0;
+#else
+  const uint16_t baudSetting = (F_CPU / 4 / OT_MIDI_BAUD - 1) / 2;
+  UCSR0A = _BV(U2X0);
+#endif
+  UBRR0H = baudSetting >> 8;
+  UBRR0L = baudSetting;
+  UCSR0C = _BV(UCSZ01) | _BV(UCSZ00); // 8 data bits, no parity, 1 stop bit
+  UCSR0B = _BV(TXEN0);                // Transmit only, with no UART ISR
+}
+
+static inline void midiUartWrite(uint8_t value)
+{
+  while (!(UCSR0A & _BV(UDRE0))) {}
+  UDR0 = value;
+}
 
 Application::Application()
   : _state(PLAYING),
@@ -119,6 +296,9 @@ void Application::setup()
   digitalWrite(Application::LED_PIN_1, HIGH); // turn the LED off by making the voltage LOW
 
   SPImcpDACinit();
+#if OT_MUTE_AUDIO
+  SPImcpDACmute();
+#endif
 
   EEPROM.get(0, pitchDAC);
   EEPROM.get(2, volumeDAC);
@@ -260,8 +440,7 @@ void Application::loop()
 
   uint16_t tmpVolume;
   int16_t tmpPitch;
-  uint16_t tmpOct;
-  uint16_t tmpLog;
+  uint16_t capturedPeriod;
 
 mloop: // Main loop avoiding the GCC "optimization"
 
@@ -282,6 +461,7 @@ mloop: // Main loop avoiding the GCC "optimization"
       HW_LED1_ON;
       HW_LED2_OFF;
       _midistate = MIDI_SILENT;
+      requestMidiControllerRefresh();
     }
     else
     {
@@ -335,15 +515,15 @@ mloop: // Main loop avoiding the GCC "optimization"
       ; // NOP
     _state = PLAYING;
     _midistate = MIDI_SILENT;
+    requestMidiControllerRefresh();
   };
 
 
 
-  if (pitchValueAvailable)
+  if (takeCapture(pitch, pitchValueAvailable, capturedPeriod))
   { // If capture event
 
-    pitch_p = pitch;
-    pitch_v = pitch; // Averaging pitch values
+    pitch_v = capturedPeriod; // Averaging pitch values
     pitch_v = pitch_l + ((pitch_v - pitch_l) >> 2);
     pitch_l = pitch_v;
 
@@ -354,55 +534,38 @@ mloop: // Main loop avoiding the GCC "optimization"
     {
       case MUTE: /* NOTHING! */;
         break;
-      case NORMAL:
-        tmpPitch = ((pitchCalibrationBase - pitch_v) + 2048 - (pitchPotValue << 2));
-        tmpPitch = min(tmpPitch, 16383);  // Unaudible upper limit just to prevent DAC overflow
-        tmpPitch = max(tmpPitch, 0);      // Silence behing zero beat
+      case NORMAL: {
+        const int32_t adjustedPitch = pitchCalibrationBase - pitch_v + 2048 - (pitchPotValue << 2);
+        tmpPitch = constrain(adjustedPitch, 0L, 16383L);
         setWavetableSampleAdvance(tmpPitch >> registerValue);
         if (tmpPitch != pitch_p)
         { // output new pitch CV value only if pitch value changed (saves runtime resources)
           pitch_p = tmpPitch;
-          log_freq = log2U16((uint16_t)tmpPitch); 
+          log_freq = log2U16((uint16_t)tmpPitch);
 #if CV_LOG
-// *** linear interpolation between 1 and 2 method - obsolete since log2U16
-//          tmpOct = 0;
-//          while (tmpPitch > 1023) {
-//            tmpOct += 819;
-//            tmpPitch >>= 1;
-//          }
-//          tmpPitch -= 512;
-//          tmpPitch = max(tmpPitch, 0);
-//          tmpLog = (((uint32_t)tmpPitch * 819) >> 9);
-//          pitchCV = (tmpOct + tmpLog) - 48;
-//          pitchCV = max(pitchCV, 0);        // 1V/Oct for Moog & Roland
-// ***          
-          if (log_freq >= 37104) // 37104 = log2U16(512) + 48*4096/819 -> 48 sounds like a magical nb. Why not referencing to closest C id 37275 = log2U16(C3 * 4 [261.626] * HZ_ADDVAL_FACTOR [2.09785])?
-          {
-            pitchCV = (int16_t)((819 * (log_freq - 37104)) >> 12); 
-          }
-          else 
-          {
-            pitchCV = 0;
-          }
+          // 819 DAC steps per octave. log_freq has twelve fractional bits.
+          const int16_t nextPitchCV = log_freq >= 37104U
+              ? (819UL * (log_freq - 37104U)) >> 12
+              : 0;
 #else
-          pitchCV = tmpPitch >> 2;                       // 819Hz/V for Korg & Yamaha
+          const int16_t nextPitchCV = tmpPitch >> 2; // 819Hz/V for Korg & Yamaha
 #endif
-          pitchCVAvailable = true;
+          ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+            pitchCV = nextPitchCV;
+            pitchCVAvailable = true;
+          }
         }
         break;
+      }
     };
 
     //  HW_LED2_OFF;
 
-    pitchValueAvailable = false;
   }
 
-  if (volumeValueAvailable && (vol != vol_p))
-  { // If capture event AND volume value changed (saves runtime resources)
-    vol_p = vol;
-    vol = max(vol, 5000);
-
-    vol_v = vol; // Averaging volume values
+  if (takeCapture(vol, volumeValueAvailable, capturedPeriod))
+  { // Repeated periods still advance the filter and apply knob or mute changes.
+    vol_v = max(capturedPeriod, 5000U); // Averaging volume values
     vol_v = vol_l + ((vol_v - vol_l) >> 2);
     vol_l = vol_v;
 
@@ -422,11 +585,16 @@ mloop: // Main loop avoiding the GCC "optimization"
     loop_hand_pos  = vol_v >> 4;
 
     // Most synthesizers "exponentiate" the volume CV themselves, thus send the "raw" volume for CV:
-    volCV = vol_v;
-    volumeCVAvailable = true;
+    if (vol_v != vol_p) {
+      vol_p = vol_v;
+      ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+        volCV = static_cast<uint16_t>(vol_v);
+        volumeCVAvailable = true;
+      }
+    }
 
     // Give vScaledVolume a pseudo-exponential characteristic:
-    vScaledVolume = loop_hand_pos  * (loop_hand_pos  + 2);
+    setAudioVolume(loop_hand_pos);
 
     tmpVolume = loop_hand_pos >> 1;
 
@@ -458,16 +626,14 @@ mloop: // Main loop avoiding the GCC "optimization"
 
     }
 
-    volumeValueAvailable = false;
-        
   }
 
-  // run midi app every 140 ticks equivalent to approximatevely 4.5 ms to avoid synth's or MIDI traffic's overload
-  // each midi_application run may generate up to 14 Bytes of MIDI traffic just for PB, CCs and Mono AT which take 4.48ms at MIDI Baudrate
-  if (midi_timer > 140) 
-  {   
-    midi_application ();
-    midi_timer = 0; 
+  // The earliest update remains at tick 141 (4.512 ms). Count ticks during MIDI output
+  // towards the next update, including time spent waiting for UART buffer space.
+  const uint16_t elapsedMidiTicks = takeMidiTicksIfDue(141);
+  if (elapsedMidiTicks != 0)
+  {
+    midi_application(elapsedMidiTicks);
   }
 
   goto mloop; // End of main loop
@@ -475,21 +641,32 @@ mloop: // Main loop avoiding the GCC "optimization"
 
 void Application::calibrate()
 {
-  resetPitchFlag();
+  uint16_t period;
   resetTimer();
-  savePitchCounter();
+  ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+    pitchValueAvailable = false;
+    pitch_counter_l = pitch_counter;
+  }
   while (!pitchValueAvailable && timerUnexpiredMillis(10))
-    ; // NOP
-  pitchCalibrationBase = pitch;
-  pitchCalibrationBaseFreq = FREQ_FACTOR / pitchCalibrationBase;
+    ; // Keep the original timeout and latest-period fallback.
+  ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+    period = pitch;
+  }
+  pitchCalibrationBase = period;
+  pitchCalibrationBaseFreq = period ? FREQ_FACTOR / period : 0;
   pitchCalibrationConstant = FREQ_FACTOR / pitchSensitivityConstant / 2 + 200;
 
-  resetVolFlag();
   resetTimer();
-  saveVolCounter();
+  ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+    volumeValueAvailable = false;
+    vol_counter_l = vol_counter;
+  }
   while (!volumeValueAvailable && timerUnexpiredMillis(10))
-    ; // NOP
-  volCalibrationBase = vol;
+    ;
+  ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+    period = vol;
+  }
+  volCalibrationBase = period;
 
 #ifdef _FAST_CALL
 if (ever_calibrated == 0)
@@ -732,10 +909,10 @@ void Application::hzToAddVal(float hz)
 
 void Application::playNote(float hz, uint16_t milliseconds = 500, uint8_t volume = 255)
 {
-  vScaledVolume = volume * (volume + 2);
+  setAudioVolume(volume);
   hzToAddVal(hz);
   millitimer(milliseconds);
-  vScaledVolume = 0;
+  setAudioVolume(0);
 }
 
 void Application::playStartupSound()
@@ -771,9 +948,9 @@ void Application::delay_NOP(unsigned long time)
 
 void Application::midi_setup() 
 {
-  // Set MIDI baud rate:
-  //Serial.begin(115200); // Baudrate for midi to serial. Use a serial to midi router https://github.com/projectgus/hairless-midiserial 
-  Serial.begin(31250); // Baudrate for real midi. Use din connection https://github.com/MrDham/OpenTheremin_V4_with_MIDI/blob/main/MIDI_DIN_TO_OTV4.jpg or HIDUINO https://github.com/ddiakopoulos/hiduino
+  // MIDI is output-only. Polling the data register in the foreground lets the
+  // 31.25 kHz audio interrupt preempt transmission without UART-ISR jitter.
+  midiUartBegin();
       
   _midistate = MIDI_SILENT; 
 }
@@ -781,31 +958,29 @@ void Application::midi_setup()
 
 void Application::midi_msg_send(uint8_t channel, uint8_t midi_cmd1, uint8_t midi_cmd2_val1, uint8_t midi_val2) 
 {
-  uint8_t mixed_cmd1_channel; 
+  midiUartWrite((midi_cmd1 & 0xF0) | (channel & 0x0F));
+  midiUartWrite(midi_cmd2_val1 & 0x7F);
+  midiUartWrite(midi_val2 & 0x7F);
+}
 
-  mixed_cmd1_channel = (midi_cmd1 & 0xF0)| (channel & 0x0F);
-  
-  Serial.write(mixed_cmd1_channel);
-  Serial.write(midi_cmd2_val1);
-
-  if (midi_val2 < 128)
-  {
-    Serial.write(midi_val2);
-  }
-  else
-  {
-    // do nothing
-  }
+void Application::midi_pressure_send(uint8_t channel, uint8_t pressure)
+{
+#if OT_MIDI_THREE_BYTE_ONLY
+  (void)channel;
+  (void)pressure;
+#else
+  midiUartWrite(0xD0 | (channel & 0x0F));
+  midiUartWrite(pressure & 0x7F);
+#endif
 }
 
 // midi_application sends note and volume and uses pitch bend to simulate continuous picth. 
 // Calibrate pitch bend and other parameters accordingly to the receiver synth (see midi_calibrate). 
 // New notes won't be generated as long as pitch bend will do the job. 
 // The bigger is synth's pitch bend range the beter is the effect.  
-void Application::midi_application ()
+void Application::midi_application(uint16_t elapsedTicks)
 {
   int16_t delta_loop_cc_val = 0; 
-  int16_t calculated_velocity = 0;
   
   
   // Calculate loop antena cc value for midi 
@@ -832,7 +1007,7 @@ void Application::midi_application ()
   else if (vPointerIncrement > 26315) // vPointerIncrement = tmpPitch >> registerValue
   {
     // Highest note
-    long_log_note = 127 << 12; 
+    long_log_note = 127UL << 12;
   }
   else 
   {
@@ -845,18 +1020,24 @@ void Application::midi_application ()
   // Calculate rod antena cc value for midi 
   new_midi_rod_cc_val = (uint16_t) min((long_log_note * rod_cc_scale) >> 12, 16383); // 14 bit value 
 
+  // A single CC carries only the upper seven bits. Paired CCs carry all fourteen.
+  const bool rod_cc_changed = rod_midi_cc_lo < 128
+      ? new_midi_rod_cc_val != old_midi_rod_cc_val
+      : (new_midi_rod_cc_val >> 7) != (old_midi_rod_cc_val >> 7);
+
   // State machine for MIDI
   switch (_midistate)
   {
   case MIDI_SILENT:  
     // Always refresh midi loop antena cc. 
-    if (new_midi_loop_cc_val != old_midi_loop_cc_val)
+    if (refresh_midi_loop_cc || new_midi_loop_cc_val != old_midi_loop_cc_val)
     {
       if (loop_midi_cc < 128)
       {
         midi_msg_send(midi_channel, 0xB0, loop_midi_cc, new_midi_loop_cc_val);
       }
       old_midi_loop_cc_val = new_midi_loop_cc_val;
+      refresh_midi_loop_cc = false;
     }
     else
     {
@@ -864,13 +1045,14 @@ void Application::midi_application ()
     }
 
     // Always refresh aftertouch. 
-    if (new_midi_aftertouch_val != old_midi_aftertouch_val)
+    if (refresh_midi_aftertouch || new_midi_aftertouch_val != old_midi_aftertouch_val)
     {
       if (flag_aftertouch_on == 1)
       {
-        midi_msg_send(midi_channel, 0xD0, new_midi_aftertouch_val, 255);
+        midi_pressure_send(midi_channel, new_midi_aftertouch_val);
       }
       old_midi_aftertouch_val = new_midi_aftertouch_val;
+      refresh_midi_aftertouch = false;
     }
     else
     {
@@ -878,7 +1060,7 @@ void Application::midi_application ()
     }
 
     // Always refresh midi rod antena cc if applicable. 
-    if (new_midi_rod_cc_val != old_midi_rod_cc_val)
+    if (refresh_midi_rod_cc || rod_cc_changed)
     {
       if (rod_midi_cc < 128) 
       {
@@ -889,6 +1071,7 @@ void Application::midi_application ()
         }
       }
       old_midi_rod_cc_val = new_midi_rod_cc_val;
+      refresh_midi_rod_cc = false;
     }
     else
     {
@@ -908,17 +1091,11 @@ void Application::midi_application ()
       midi_msg_send(midi_channel, 0xE0, midi_bend_low, midi_bend_high);
       old_midi_bend = new_midi_bend;
 
-      // Calculate velocity
-      if (midi_timer != 0)
-      {
-        calculated_velocity = ((127 - midi_volume_trigger) >> 1 ) + (VELOCITY_SENS * midi_volume_trigger * delta_loop_cc_val / midi_timer);
-        midi_velocity = min (abs (calculated_velocity), 127);
-      }
-      else 
-      {
-        // should not happen
-        midi_velocity = 64;
-      }
+      // Use the same nonzero interval that triggered this update. On AVR the
+      // velocity numerator can exceed the range of a 16-bit int.
+      const int32_t velocityChange = (int32_t)VELOCITY_SENS * midi_volume_trigger * delta_loop_cc_val;
+      const int32_t calculatedVelocity = ((127 - midi_volume_trigger) >> 1) + velocityChange / elapsedTicks;
+      midi_velocity = (uint8_t)min(max(abs(calculatedVelocity), 1L), 127L);
 
       
       // Play the note
@@ -935,13 +1112,14 @@ void Application::midi_application ()
   
   case MIDI_PLAYING:  
     // Always refresh midi loop antena cc. 
-    if (new_midi_loop_cc_val != old_midi_loop_cc_val)
+    if (refresh_midi_loop_cc || new_midi_loop_cc_val != old_midi_loop_cc_val)
     {
       if (loop_midi_cc < 128)
       {
         midi_msg_send(midi_channel, 0xB0, loop_midi_cc, new_midi_loop_cc_val);
       }
       old_midi_loop_cc_val = new_midi_loop_cc_val;
+      refresh_midi_loop_cc = false;
     }
     else
     {
@@ -949,13 +1127,14 @@ void Application::midi_application ()
     }
 
     // Always refresh aftertouch. 
-    if (new_midi_aftertouch_val != old_midi_aftertouch_val)
+    if (refresh_midi_aftertouch || new_midi_aftertouch_val != old_midi_aftertouch_val)
     {
       if (flag_aftertouch_on == 1)
       {
-        midi_msg_send(midi_channel, 0xD0, new_midi_aftertouch_val, 255);
+        midi_pressure_send(midi_channel, new_midi_aftertouch_val);
       }
       old_midi_aftertouch_val = new_midi_aftertouch_val;
+      refresh_midi_aftertouch = false;
     }
     else
     {
@@ -963,7 +1142,7 @@ void Application::midi_application ()
     }
 
     // Always refresh midi rod antena cc if applicable. 
-    if (new_midi_rod_cc_val != old_midi_rod_cc_val)
+    if (refresh_midi_rod_cc || rod_cc_changed)
     {
       if (rod_midi_cc < 128) 
       {
@@ -974,6 +1153,7 @@ void Application::midi_application ()
         }
       }
       old_midi_rod_cc_val = new_midi_rod_cc_val;
+      refresh_midi_rod_cc = false;
     }
     else
     {
@@ -1095,9 +1275,6 @@ void Application::calculate_note_bend ()
 
 void Application::init_parameters ()
 {
-  uint16_t l_eeprom_magic_number;
-  uint16_t l_eeprom_version_number;
-  
   // init data pot value to avoid 1st position to be taken into account
 
   param_pot_value = analogRead(REGISTER_SELECT_POT);
@@ -1106,45 +1283,117 @@ void Application::init_parameters ()
   data_pot_value = analogRead(WAVE_SELECT_POT);
   old_data_pot_value = data_pot_value;
 
-  EEPROM.get(12, l_eeprom_magic_number);
-  EEPROM.get(14, l_eeprom_version_number);
-  
-  if ((l_eeprom_magic_number == EEPROM_MAGIC_NUMBER) && (l_eeprom_version_number == EEPROM_VERSION_NUMBER))
+  SettingsRecord first;
+  SettingsRecord second;
+  const bool firstValid = readSettingsRecord(SETTINGS_SLOT_A, first);
+  const bool secondValid = readSettingsRecord(SETTINGS_SLOT_B, second);
+
+  if (firstValid && secondValid)
   {
-    EEPROM.get(16, registerValue);
-    EEPROM.get(17, vWavetableSelector);
-    EEPROM.get(18, midi_channel);
-    EEPROM.get(19, old_midi_channel);
-    EEPROM.get(20, midi_bend_range);
-    EEPROM.get(21, midi_volume_trigger);
-    EEPROM.get(22, flag_aftertouch_on);
-    EEPROM.get(23, flag_legato_on);
-    EEPROM.get(24, flag_pitch_bend_on);
-    EEPROM.get(25, loop_midi_cc);
-    EEPROM.get(26, rod_midi_cc);
-    EEPROM.get(27, rod_midi_cc_lo);
-    EEPROM.get(28, rod_cc_scale);
+    applySettings(settingsSequenceIsNewer(first.sequence, second.sequence)
+        ? first.payload : second.payload);
   }
+  else if (firstValid)
+  {
+    applySettings(first.payload);
+  }
+  else if (secondValid)
+  {
+    applySettings(second.payload);
+  }
+
+  // Legacy V2 settings are deliberately not migrated. Erasing only bytes
+  // 12..31 preserves the per-unit antenna calibration at bytes 0..11.
+  eraseLegacySettings();
 }
 
 void Application::save_parameters ()
 {
-  EEPROM.put(16, registerValue);
-  EEPROM.put(17, vWavetableSelector);
-  EEPROM.put(18, midi_channel);
-  EEPROM.put(19, old_midi_channel);
-  EEPROM.put(20, midi_bend_range);
-  EEPROM.put(21, midi_volume_trigger);
-  EEPROM.put(22, flag_aftertouch_on);
-  EEPROM.put(23, flag_legato_on);
-  EEPROM.put(24, flag_pitch_bend_on);
-  EEPROM.put(25, loop_midi_cc);
-  EEPROM.put(26, rod_midi_cc);
-  EEPROM.put(27, rod_midi_cc_lo);
-  EEPROM.put(28, rod_cc_scale);
+  SettingsRecord first;
+  SettingsRecord second;
+  const bool firstValid = readSettingsRecord(SETTINGS_SLOT_A, first);
+  const bool secondValid = readSettingsRecord(SETTINGS_SLOT_B, second);
 
-  EEPROM.put(12, EEPROM_MAGIC_NUMBER);
-  EEPROM.put(14, EEPROM_VERSION_NUMBER);
+  int targetAddress = SETTINGS_SLOT_A;
+  uint16_t nextSequence = 1;
+  if (firstValid && secondValid)
+  {
+    if (settingsSequenceIsNewer(first.sequence, second.sequence))
+    {
+      targetAddress = SETTINGS_SLOT_B;
+      nextSequence = first.sequence + 1;
+    }
+    else
+    {
+      targetAddress = SETTINGS_SLOT_A;
+      nextSequence = second.sequence + 1;
+    }
+  }
+  else if (firstValid)
+  {
+    targetAddress = SETTINGS_SLOT_B;
+    nextSequence = first.sequence + 1;
+  }
+  else if (secondValid)
+  {
+    targetAddress = SETTINGS_SLOT_A;
+    nextSequence = second.sequence + 1;
+  }
+
+  SettingsRecord record = {};
+  record.magic = SETTINGS_MAGIC;
+  record.version = SETTINGS_VERSION;
+  record.payloadSize = sizeof(SettingsPayload);
+  record.sequence = nextSequence;
+  record.payload.registerValue = registerValue;
+  record.payload.wavetable = vWavetableSelector;
+  record.payload.midiChannel = midi_channel;
+  record.payload.bendRange = midi_bend_range;
+  record.payload.trigger = midi_volume_trigger;
+  record.payload.aftertouch = flag_aftertouch_on;
+  record.payload.legato = flag_legato_on;
+  record.payload.pitchBend = flag_pitch_bend_on;
+  record.payload.loopCc = loop_midi_cc;
+  record.payload.rodCc = rod_midi_cc;
+  record.payload.rodCcLow = rod_midi_cc_lo;
+  record.payload.rodScale = rod_cc_scale;
+  record.crc = settingsRecordCrc(record);
+
+  eraseLegacySettings();
+
+  // Invalidate the destination before changing its body. The previous slot
+  // remains valid until this record is completely committed.
+  for (uint8_t offset = 0; offset < sizeof(record.magic); ++offset)
+  {
+    EEPROM.update(targetAddress + offset, 0xFF);
+  }
+
+  const uint8_t *bytes = reinterpret_cast<const uint8_t *>(&record);
+  for (uint8_t offset = offsetof(SettingsRecord, version); offset < sizeof(SettingsRecord); ++offset)
+  {
+    EEPROM.update(targetAddress + offset, bytes[offset]);
+  }
+
+  // Write the magic bytes last. A partial commit cannot equal the full magic.
+  for (uint8_t offset = 0; offset < sizeof(record.magic); ++offset)
+  {
+    EEPROM.update(targetAddress + offset, bytes[offset]);
+  }
+
+  SettingsRecord verification;
+  bool verified = readSettingsRecord(targetAddress, verification);
+  const uint8_t *verificationBytes = reinterpret_cast<const uint8_t *>(&verification);
+  for (uint8_t offset = 0; verified && offset < sizeof(SettingsRecord); ++offset)
+  {
+    verified = verificationBytes[offset] == bytes[offset];
+  }
+  if (!verified)
+  {
+    for (uint8_t offset = 0; offset < sizeof(record.magic); ++offset)
+    {
+      EEPROM.update(targetAddress + offset, 0xFF);
+    }
+  }
 }
 
 
@@ -1178,8 +1427,15 @@ void Application::set_parameters ()
   // Else If data pot moved
   else if (abs((int32_t)data_pot_value - (int32_t)old_data_pot_value) >= 8)
   {
+    const uint8_t previous_aftertouch = flag_aftertouch_on;
+    const uint8_t previous_loop_midi_cc = loop_midi_cc;
+    const uint8_t previous_rod_midi_cc = rod_midi_cc;
+    const uint8_t previous_rod_midi_cc_lo = rod_midi_cc_lo;
+
     // Modify selected parameter
-    switch (param_pot_value >> 7)
+    // Use the last selector position which passed the 32-count movement
+    // threshold. This keeps data-pot writes in one stable menu sector.
+    switch (old_param_pot_value >> 7)
     {
     case 0:
       // Transpose
@@ -1217,7 +1473,12 @@ void Application::set_parameters ()
         midi_msg_send(old_midi_channel, 0x90, old_midi_note, 0);
         midi_msg_send(old_midi_channel, 0xB0, 0x7B, 0x00);
         midi_msg_send(old_midi_channel, 0xB0, 0x78, 0x00);
+        if (_midistate == MIDI_PLAYING)
+        {
+          _midistate = MIDI_SILENT;
+        }
         old_midi_channel = midi_channel;
+        requestMidiControllerRefresh();
       }
       break;
         
@@ -1394,6 +1655,28 @@ void Application::set_parameters ()
         break; 
       }
       break;
+    }
+
+    if (previous_loop_midi_cc != loop_midi_cc)
+    {
+      refresh_midi_loop_cc = true;
+    }
+    if (previous_rod_midi_cc != rod_midi_cc
+        || previous_rod_midi_cc_lo != rod_midi_cc_lo)
+    {
+      refresh_midi_rod_cc = true;
+    }
+    if (previous_aftertouch == 1 && flag_aftertouch_on == 0)
+    {
+      // Release pressure explicitly for native variable-length receivers.
+      // Bridge-safe builds compile this two-byte message to a no-op.
+      midi_pressure_send(midi_channel, 0);
+      old_midi_aftertouch_val = 0;
+      refresh_midi_aftertouch = false;
+    }
+    else if (previous_aftertouch == 0 && flag_aftertouch_on == 1)
+    {
+      refresh_midi_aftertouch = true;
     }
 
     // Blink the LED relatively to pot position

@@ -1,0 +1,9 @@
+# Local Arduino build and staging output. Release binaries belong in GitHub
+# Releases with a manifest and checksums, not in normal source commits.
+/build/
+
+# Editor and operating-system metadata.
+.DS_Store
+Thumbs.db
+.vscode/
+*.code-workspace

@@ -1,6 +1,8 @@
 #ifndef _IHANDLERS_H
 #define _IHANDLERS_H
 
+#include <util/atomic.h>
+
 extern volatile uint16_t pitch;              // Pitch value
 extern volatile uint16_t vol;                // Volume value
 extern volatile uint16_t vScaledVolume;      // Volume byte
@@ -25,13 +27,33 @@ extern volatile bool reenableInt1;    // Pitch read flag
 extern volatile uint8_t  vWavetableSelector;
 extern volatile uint16_t vPointerIncrement; // Table pointer increment
 
-inline void resetPitchFlag()   { pitchValueAvailable = false; }
-inline void resetVolFlag()     { volumeValueAvailable = false; }
+// Test, consume and clear one published capture without an ISR interleaving the
+// readiness check and the 16-bit value read.
+inline bool takeCapture(volatile uint16_t &source, volatile bool &ready, uint16_t &sample) {
+  bool available;
+  ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+    available = ready;
+    if (available) {
+      sample = source;
+      ready = false;
+    }
+  }
+  return available;
+}
 
-inline void savePitchCounter() { pitch_counter_l=pitch_counter; }
-inline void saveVolCounter()   { vol_counter_l=vol_counter; };
+inline void setWavetableSampleAdvance(uint16_t val) {
+  ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+    vPointerIncrement = val;
+  }
+}
 
-inline void setWavetableSampleAdvance(uint16_t val) { vPointerIncrement = val;}
+inline void setAudioVolume(uint8_t volume) {
+  // The maximum is 255 * 257 = 65535, which needs unsigned arithmetic on AVR.
+  const uint16_t scaled = static_cast<uint16_t>(volume) * (volume + 2U);
+  ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+    vScaledVolume = scaled;
+  }
+}
 
 inline void disableInt1() { EIMSK &= ~ (1 << INT1); }
 inline void enableInt1()  { if (reenableInt1) EIMSK |=   (1 << INT1); }
@@ -40,9 +62,5 @@ void ihInitialiseTimer();
 void ihInitialiseInterrupts();
 void ihInitialisePitchMeasurement();
 void ihInitialiseVolumeMeasurement();
-void resetPitchFlag();
-void resetVolFlag();
-void savePitchCounter();
-void saveVolCounter();
 
 #endif // _IHANDLERS_H

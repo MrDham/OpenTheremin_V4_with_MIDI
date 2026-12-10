@@ -1,0 +1,61 @@
+name: Firmware verification
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'Software/Open_Theremin_V4/**'
+      - 'tests/**'
+      - '.github/workflows/firmware-verification.yml'
+  pull_request:
+    paths:
+      - 'Software/Open_Theremin_V4/**'
+      - 'tests/**'
+      - '.github/workflows/firmware-verification.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  uno:
+    name: Uno build and AVR verification
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 20.19.0
+          cache: npm
+          cache-dependency-path: tests/package-lock.json
+
+      - name: Set up Arduino CLI
+        uses: arduino/setup-arduino-cli@v2
+        with:
+          version: '1.5.1'
+
+      - name: Install pinned Uno board core
+        run: |
+          arduino-cli core update-index
+          arduino-cli core install arduino:avr@1.8.8
+
+      - name: Install pinned test dependencies
+        run: npm --prefix tests ci
+
+      - name: Compile and verify firmware matrix
+        run: npm --prefix tests test
+
+      - name: Preserve compiled Uno firmware
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: opentheremin-v4-uno-firmware
+          path: tests/.build/**/*.hex
+          if-no-files-found: ignore
+          retention-days: 14

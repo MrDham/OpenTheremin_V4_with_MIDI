@@ -2,6 +2,8 @@ name: Firmware verification
 
 on:
   push:
+    branches:
+      - main
     paths:
       - 'Software/Open_Theremin_V4/**'
       - 'tests/**'

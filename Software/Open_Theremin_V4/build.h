@@ -3,8 +3,14 @@
 #ifndef _BUILD_H
 #define _BUILD_H
 
-
-
+// Use 115200 or 57600 to match the USB serial bridge, or 31250 for DIN.
+// Arduino CLI can override this with compiler.cpp.extra_flags=-DOT_MIDI_BAUD=31250.
+#ifndef OT_MIDI_BAUD
+#define OT_MIDI_BAUD 115200UL
+#endif
+#if OT_MIDI_BAUD != 115200UL && OT_MIDI_BAUD != 57600UL && OT_MIDI_BAUD != 31250UL
+#error "Select 115200 or 57600 for the USB serial bridge, or 31250 for DIN."
+#endif
 
 // Set to build with logarithmic 1V/oct pitch control voltage output
 #define CV_LOG 1

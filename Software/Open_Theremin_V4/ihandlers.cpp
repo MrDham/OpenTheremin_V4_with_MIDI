@@ -63,7 +63,7 @@ volatile uint16_t timer_overflow_counter; // counter for frequency measurement
 
 volatile uint8_t vWavetableSelector = 0; // wavetable selector
 
-static volatile uint16_t pointer = 0;               // Table pointer
+static uint16_t pointer = 0; // DDS phase, owned by INT1
 static volatile uint8_t debounce_p, debounce_v = 0; // Counters for debouncing
 
 void ihInitialiseTimer()
@@ -112,7 +112,7 @@ void ihInitialiseVolumeMeasurement() //Measurement of variable frequency oscilla
 /* Externaly generated 31250 Hz Interrupt for WAVE generator (32us) */
 ISR(INT1_vect)
 {
-// Interrupt takes up normally 14us but can take up to 22us when interrupted by another interrupt.
+// An already-running UART or timer ISR can delay entry. Keep work within one sample.
 
 // Added by ThF 20200419
 #ifdef TH_DEBUG
@@ -140,33 +140,37 @@ ISR(INT1_vect)
   incrementMidiTimer();           // update 32us miditimer
 
 
+  // Input-edge ISRs reset these counters between sample interrupts.
+  // Within this non-nested ISR a single snapshot per input is sufficient.
+  uint8_t pitchSamples = debounce_p;
   if (PC_STATE)
-    debounce_p++;
-  if (debounce_p == 3)
+    debounce_p = ++pitchSamples;
+  if (pitchSamples == 3)
   {
-    pitch_counter = ICR1;                      // Get Timer-Counter 1 value
-    pitch = (pitch_counter - pitch_counter_l); // Counter change since last interrupt -> pitch value
-    pitch_counter_l = pitch_counter;           // Set actual value as new last value
-  };
-
-  if (debounce_p == 5)
+    const uint16_t captured = ICR1;
+    pitch_counter = captured;
+    pitch = captured - pitch_counter_l;
+    pitch_counter_l = captured;
+  }
+  else if (pitchSamples == 5)
   {
     pitchValueAvailable = true;
-  };
+  }
 
+  uint8_t volumeSamples = debounce_v;
   if (INT0_STATE)
-    debounce_v++;
-  if (debounce_v == 3)
+    debounce_v = ++volumeSamples;
+  if (volumeSamples == 3)
   {
-    vol_counter = vol_counter_i;         // Get Timer-Counter 1 value
-    vol = (vol_counter - vol_counter_l); // Counter change since last interrupt
-    vol_counter_l = vol_counter;         // Set actual value as new last value
-  };
-
-  if (debounce_v == 5)
+    const uint16_t captured = vol_counter_i;
+    vol_counter = captured;
+    vol = captured - vol_counter_l;
+    vol_counter_l = captured;
+  }
+  else if (volumeSamples == 5)
   {
     volumeValueAvailable = true;
-  };
+  }
   // Output CV only if new values available
   /* 
  * At the very end to limit potential interference with sound generation

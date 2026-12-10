@@ -81,12 +81,13 @@ static uint8_t registerValue = 2;
 static uint8_t midi_channel = 1;
 static uint8_t old_midi_channel = 1;
 static uint8_t midi_bend_range = 48;
-static uint8_t midi_volume_trigger = 0;
-static uint8_t flag_aftertouch_on = 1;
-static uint8_t flag_legato_on = 1;
-static uint8_t flag_pitch_bend_on = 1;
+// Two independent CCs for rekordbox until a saved MIDI configuration is loaded.
+static uint8_t midi_volume_trigger = 127;
+static uint8_t flag_aftertouch_on = 0;
+static uint8_t flag_legato_on = 0;
+static uint8_t flag_pitch_bend_on = 0;
 static uint8_t loop_midi_cc = 7;
-static uint8_t rod_midi_cc = 255; 
+static uint8_t rod_midi_cc = 18;
 static uint8_t rod_midi_cc_lo = 255; 
 static uint32_t rod_cc_scale = 128;
 
@@ -260,8 +261,7 @@ void Application::loop()
 
   uint16_t tmpVolume;
   int16_t tmpPitch;
-  uint16_t tmpOct;
-  uint16_t tmpLog;
+  uint16_t capturedPeriod;
 
 mloop: // Main loop avoiding the GCC "optimization"
 
@@ -339,11 +339,10 @@ mloop: // Main loop avoiding the GCC "optimization"
 
 
 
-  if (pitchValueAvailable)
+  if (takeCapture(pitch, pitchValueAvailable, capturedPeriod))
   { // If capture event
 
-    pitch_p = pitch;
-    pitch_v = pitch; // Averaging pitch values
+    pitch_v = capturedPeriod; // Averaging pitch values
     pitch_v = pitch_l + ((pitch_v - pitch_l) >> 2);
     pitch_l = pitch_v;
 
@@ -354,55 +353,38 @@ mloop: // Main loop avoiding the GCC "optimization"
     {
       case MUTE: /* NOTHING! */;
         break;
-      case NORMAL:
-        tmpPitch = ((pitchCalibrationBase - pitch_v) + 2048 - (pitchPotValue << 2));
-        tmpPitch = min(tmpPitch, 16383);  // Unaudible upper limit just to prevent DAC overflow
-        tmpPitch = max(tmpPitch, 0);      // Silence behing zero beat
+      case NORMAL: {
+        const int32_t adjustedPitch = pitchCalibrationBase - pitch_v + 2048 - (pitchPotValue << 2);
+        tmpPitch = constrain(adjustedPitch, 0L, 16383L);
         setWavetableSampleAdvance(tmpPitch >> registerValue);
         if (tmpPitch != pitch_p)
         { // output new pitch CV value only if pitch value changed (saves runtime resources)
           pitch_p = tmpPitch;
-          log_freq = log2U16((uint16_t)tmpPitch); 
+          log_freq = log2U16((uint16_t)tmpPitch);
 #if CV_LOG
-// *** linear interpolation between 1 and 2 method - obsolete since log2U16
-//          tmpOct = 0;
-//          while (tmpPitch > 1023) {
-//            tmpOct += 819;
-//            tmpPitch >>= 1;
-//          }
-//          tmpPitch -= 512;
-//          tmpPitch = max(tmpPitch, 0);
-//          tmpLog = (((uint32_t)tmpPitch * 819) >> 9);
-//          pitchCV = (tmpOct + tmpLog) - 48;
-//          pitchCV = max(pitchCV, 0);        // 1V/Oct for Moog & Roland
-// ***          
-          if (log_freq >= 37104) // 37104 = log2U16(512) + 48*4096/819 -> 48 sounds like a magical nb. Why not referencing to closest C id 37275 = log2U16(C3 * 4 [261.626] * HZ_ADDVAL_FACTOR [2.09785])?
-          {
-            pitchCV = (int16_t)((819 * (log_freq - 37104)) >> 12); 
-          }
-          else 
-          {
-            pitchCV = 0;
-          }
+          // 819 DAC steps per octave. log_freq has twelve fractional bits.
+          const int16_t nextPitchCV = log_freq >= 37104U
+              ? (819UL * (log_freq - 37104U)) >> 12
+              : 0;
 #else
-          pitchCV = tmpPitch >> 2;                       // 819Hz/V for Korg & Yamaha
+          const int16_t nextPitchCV = tmpPitch >> 2; // 819Hz/V for Korg & Yamaha
 #endif
-          pitchCVAvailable = true;
+          ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+            pitchCV = nextPitchCV;
+            pitchCVAvailable = true;
+          }
         }
         break;
+      }
     };
 
     //  HW_LED2_OFF;
 
-    pitchValueAvailable = false;
   }
 
-  if (volumeValueAvailable && (vol != vol_p))
-  { // If capture event AND volume value changed (saves runtime resources)
-    vol_p = vol;
-    vol = max(vol, 5000);
-
-    vol_v = vol; // Averaging volume values
+  if (takeCapture(vol, volumeValueAvailable, capturedPeriod))
+  { // Repeated periods still advance the filter and apply knob or mute changes.
+    vol_v = max(capturedPeriod, 5000U); // Averaging volume values
     vol_v = vol_l + ((vol_v - vol_l) >> 2);
     vol_l = vol_v;
 
@@ -422,11 +404,16 @@ mloop: // Main loop avoiding the GCC "optimization"
     loop_hand_pos  = vol_v >> 4;
 
     // Most synthesizers "exponentiate" the volume CV themselves, thus send the "raw" volume for CV:
-    volCV = vol_v;
-    volumeCVAvailable = true;
+    if (vol_v != vol_p) {
+      vol_p = vol_v;
+      ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+        volCV = static_cast<uint16_t>(vol_v);
+        volumeCVAvailable = true;
+      }
+    }
 
     // Give vScaledVolume a pseudo-exponential characteristic:
-    vScaledVolume = loop_hand_pos  * (loop_hand_pos  + 2);
+    setAudioVolume(loop_hand_pos);
 
     tmpVolume = loop_hand_pos >> 1;
 
@@ -458,16 +445,14 @@ mloop: // Main loop avoiding the GCC "optimization"
 
     }
 
-    volumeValueAvailable = false;
-        
   }
 
-  // run midi app every 140 ticks equivalent to approximatevely 4.5 ms to avoid synth's or MIDI traffic's overload
-  // each midi_application run may generate up to 14 Bytes of MIDI traffic just for PB, CCs and Mono AT which take 4.48ms at MIDI Baudrate
-  if (midi_timer > 140) 
-  {   
-    midi_application ();
-    midi_timer = 0; 
+  // The earliest update remains at tick 141 (4.512 ms). Count ticks during MIDI output
+  // towards the next update, including time spent waiting for UART buffer space.
+  const uint16_t elapsedMidiTicks = takeMidiTicksIfDue(141);
+  if (elapsedMidiTicks != 0)
+  {
+    midi_application(elapsedMidiTicks);
   }
 
   goto mloop; // End of main loop
@@ -475,21 +460,32 @@ mloop: // Main loop avoiding the GCC "optimization"
 
 void Application::calibrate()
 {
-  resetPitchFlag();
+  uint16_t period;
   resetTimer();
-  savePitchCounter();
+  ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+    pitchValueAvailable = false;
+    pitch_counter_l = pitch_counter;
+  }
   while (!pitchValueAvailable && timerUnexpiredMillis(10))
-    ; // NOP
-  pitchCalibrationBase = pitch;
-  pitchCalibrationBaseFreq = FREQ_FACTOR / pitchCalibrationBase;
+    ; // Keep the original timeout and latest-period fallback.
+  ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+    period = pitch;
+  }
+  pitchCalibrationBase = period;
+  pitchCalibrationBaseFreq = period ? FREQ_FACTOR / period : 0;
   pitchCalibrationConstant = FREQ_FACTOR / pitchSensitivityConstant / 2 + 200;
 
-  resetVolFlag();
   resetTimer();
-  saveVolCounter();
+  ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+    volumeValueAvailable = false;
+    vol_counter_l = vol_counter;
+  }
   while (!volumeValueAvailable && timerUnexpiredMillis(10))
-    ; // NOP
-  volCalibrationBase = vol;
+    ;
+  ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+    period = vol;
+  }
+  volCalibrationBase = period;
 
 #ifdef _FAST_CALL
 if (ever_calibrated == 0)
@@ -732,10 +728,10 @@ void Application::hzToAddVal(float hz)
 
 void Application::playNote(float hz, uint16_t milliseconds = 500, uint8_t volume = 255)
 {
-  vScaledVolume = volume * (volume + 2);
+  setAudioVolume(volume);
   hzToAddVal(hz);
   millitimer(milliseconds);
-  vScaledVolume = 0;
+  setAudioVolume(0);
 }
 
 void Application::playStartupSound()
@@ -771,9 +767,7 @@ void Application::delay_NOP(unsigned long time)
 
 void Application::midi_setup() 
 {
-  // Set MIDI baud rate:
-  //Serial.begin(115200); // Baudrate for midi to serial. Use a serial to midi router https://github.com/projectgus/hairless-midiserial 
-  Serial.begin(31250); // Baudrate for real midi. Use din connection https://github.com/MrDham/OpenTheremin_V4_with_MIDI/blob/main/MIDI_DIN_TO_OTV4.jpg or HIDUINO https://github.com/ddiakopoulos/hiduino
+  Serial.begin(OT_MIDI_BAUD);
       
   _midistate = MIDI_SILENT; 
 }
@@ -802,10 +796,9 @@ void Application::midi_msg_send(uint8_t channel, uint8_t midi_cmd1, uint8_t midi
 // Calibrate pitch bend and other parameters accordingly to the receiver synth (see midi_calibrate). 
 // New notes won't be generated as long as pitch bend will do the job. 
 // The bigger is synth's pitch bend range the beter is the effect.  
-void Application::midi_application ()
+void Application::midi_application(uint16_t elapsedTicks)
 {
   int16_t delta_loop_cc_val = 0; 
-  int16_t calculated_velocity = 0;
   
   
   // Calculate loop antena cc value for midi 
@@ -832,7 +825,7 @@ void Application::midi_application ()
   else if (vPointerIncrement > 26315) // vPointerIncrement = tmpPitch >> registerValue
   {
     // Highest note
-    long_log_note = 127 << 12; 
+    long_log_note = 127UL << 12;
   }
   else 
   {
@@ -844,6 +837,11 @@ void Application::midi_application ()
   
   // Calculate rod antena cc value for midi 
   new_midi_rod_cc_val = (uint16_t) min((long_log_note * rod_cc_scale) >> 12, 16383); // 14 bit value 
+
+  // A single CC carries only the upper seven bits. Paired CCs carry all fourteen.
+  const bool rod_cc_changed = rod_midi_cc_lo < 128
+      ? new_midi_rod_cc_val != old_midi_rod_cc_val
+      : (new_midi_rod_cc_val >> 7) != (old_midi_rod_cc_val >> 7);
 
   // State machine for MIDI
   switch (_midistate)
@@ -878,7 +876,7 @@ void Application::midi_application ()
     }
 
     // Always refresh midi rod antena cc if applicable. 
-    if (new_midi_rod_cc_val != old_midi_rod_cc_val)
+    if (rod_cc_changed)
     {
       if (rod_midi_cc < 128) 
       {
@@ -908,17 +906,11 @@ void Application::midi_application ()
       midi_msg_send(midi_channel, 0xE0, midi_bend_low, midi_bend_high);
       old_midi_bend = new_midi_bend;
 
-      // Calculate velocity
-      if (midi_timer != 0)
-      {
-        calculated_velocity = ((127 - midi_volume_trigger) >> 1 ) + (VELOCITY_SENS * midi_volume_trigger * delta_loop_cc_val / midi_timer);
-        midi_velocity = min (abs (calculated_velocity), 127);
-      }
-      else 
-      {
-        // should not happen
-        midi_velocity = 64;
-      }
+      // Use the same nonzero interval that triggered this update. On AVR the
+      // velocity numerator can exceed the range of a 16-bit int.
+      const int32_t velocityChange = (int32_t)VELOCITY_SENS * midi_volume_trigger * delta_loop_cc_val;
+      const int32_t calculatedVelocity = ((127 - midi_volume_trigger) >> 1) + velocityChange / elapsedTicks;
+      midi_velocity = min(abs(calculatedVelocity), 127L);
 
       
       // Play the note
@@ -963,7 +955,7 @@ void Application::midi_application ()
     }
 
     // Always refresh midi rod antena cc if applicable. 
-    if (new_midi_rod_cc_val != old_midi_rod_cc_val)
+    if (rod_cc_changed)
     {
       if (rod_midi_cc < 128) 
       {
@@ -1112,7 +1104,8 @@ void Application::init_parameters ()
   if ((l_eeprom_magic_number == EEPROM_MAGIC_NUMBER) && (l_eeprom_version_number == EEPROM_VERSION_NUMBER))
   {
     EEPROM.get(16, registerValue);
-    EEPROM.get(17, vWavetableSelector);
+    const uint8_t savedWavetable = EEPROM.read(17);
+    if (savedWavetable < 8) vWavetableSelector = savedWavetable;
     EEPROM.get(18, midi_channel);
     EEPROM.get(19, old_midi_channel);
     EEPROM.get(20, midi_bend_range);
@@ -1130,7 +1123,7 @@ void Application::init_parameters ()
 void Application::save_parameters ()
 {
   EEPROM.put(16, registerValue);
-  EEPROM.put(17, vWavetableSelector);
+  EEPROM.update(17, vWavetableSelector);
   EEPROM.put(18, midi_channel);
   EEPROM.put(19, old_midi_channel);
   EEPROM.put(20, midi_bend_range);

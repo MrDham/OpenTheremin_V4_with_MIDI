@@ -2,9 +2,13 @@
 // From the repo root, install the test-only emulator and run (Node.js 18+):
 //   npm install --prefix tests --no-save --package-lock=false avr8js@0.21.1
 //   node tests/check-midi.cjs path/to/Open_Theremin_V4.ino.hex 115200
-//   node tests/check-midi.cjs path/to/DIN/Open_Theremin_V4.ino.hex 31250 --sweep
-// A single run accepts nominal baud 31250, 57600, or 115200. The DIN sweep
-// compares 16 oscillator/button phases with fresh and saved synth settings.
+//   node tests/check-midi.cjs path/to/Open_Theremin_V4.ino.hex 115200 --saved
+//   node tests/check-midi.cjs path/to/Open_Theremin_V4.ino.hex 115200 --corrupt
+//   node tests/check-midi.cjs path/to/Open_Theremin_V4.ino.hex 115200 --bad-pair
+//   node tests/check-midi.cjs path/to/DIN/Open_Theremin_V4.ino.hex 31250 --variable-length --sweep
+// A single run accepts nominal baud 31250, 57600, or 115200. Bridge-safe
+// three-byte framing is the default. The DIN sweep compares 16 oscillator and
+// button phases with fresh and saved synth settings.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const avr = require('avr8js');
@@ -48,7 +52,7 @@ function decodeMessages(bytes) {
   return messages;
 }
 
-function run(flash, nominalBaud, phase, profile) {
+function run(flash, nominalBaud, phase, profile, threeByteOnly) {
   const cpu = new avr.CPU(flash);
   const portB = new avr.AVRIOPort(cpu, avr.portBConfig);
   new avr.AVRIOPort(cpu, avr.portCConfig);
@@ -68,14 +72,20 @@ function run(flash, nominalBaud, phase, profile) {
   calibration.setInt16(2, 2048, true);
   calibration.setInt32(4, 22857, true);
   calibration.setInt32(8, 22857, true);
-  const saved = profile === 'saved';
+  const saved = profile === 'saved' || profile === 'bad-pair';
   if (saved) {
     calibration.setUint16(12, 0x5555, true); // V2 settings signature
     calibration.setUint16(14, 1, true);      // EEPROM layout version
     // Octave, wave, channel and previous channel, bend range, trigger,
     // pressure, legato, bend enabled, loop CC, rod CC MSB and LSB.
-    eeprom.memory.set([2, 0, 2, 2, 2, 10, 1, 1, 1, 11, 16, 48], 16);
+    const rodPair = profile === 'bad-pair' ? [74, 48] : [16, 48];
+    eeprom.memory.set([2, 0, 2, 2, 2, 10, 1, 1, 1, 11, ...rodPair], 16);
     calibration.setUint32(28, 128, true); // rod CC scale
+  } else if (profile === 'corrupt') {
+    calibration.setUint16(12, 0x5555, true);
+    calibration.setUint16(14, 1, true);
+    eeprom.memory.set([0, 255, 99, 99, 0, 255, 255, 255, 255, 200, 200, 200], 16);
+    calibration.setUint32(28, 0, true);
   }
   new avr.AVREEPROM(cpu, eeprom);
   const bytes = [];
@@ -160,12 +170,30 @@ function run(flash, nominalBaud, phase, profile) {
   assert.equal(serial.bitsPerChar, 8);
   assert.equal(serial.stopBits, 1);
   assert.equal(serial.parityEnabled, false);
+  assert.equal(cpu.data[avr.usart0Config.UCSRB] & 0xf8, 0x08,
+    'UART must keep TX enabled without RX or UART interrupts');
+  assert.equal(cpu.data[avr.timer0Config.TIMSK], 0,
+    'Timer0 overflow interrupt must remain disabled during play');
   assert(completedSamples > 3000, 'Expected sustained sample-clock service');
   assert.equal(enabledEdges, completedSamples, 'Every enabled edge should complete');
+  if (threeByteOnly) {
+    assert.equal(bytes.length % 3, 0, 'Bridge output must contain complete three-byte groups');
+    for (let i = 0; i < bytes.length; i += 3) {
+      assert(bytes[i].value >= 0x80 && bytes[i].value < 0xf0,
+        'Every bridge group must start with a MIDI channel status');
+      assert(bytes[i + 1].value < 0x80 && bytes[i + 2].value < 0x80,
+        'Bridge data bytes must remain seven-bit values');
+      assert(![0xc0, 0xd0].includes(bytes[i].value & 0xf0),
+        'Bridge mode must not emit two-byte MIDI message types');
+    }
+  }
   const messages = decodeMessages(bytes);
   const playing = messages.filter(message => message.cycle < muteCycle);
   const statuses = [...new Set(playing.map(message => message.status))].sort((a, b) => a - b);
-  assert.deepEqual(statuses, saved ? [0x92, 0xb2, 0xd2, 0xe2] : [0xb1]);
+  const pressureEnabled = saved && !threeByteOnly;
+  assert.deepEqual(statuses, saved
+    ? [0x92, 0xb2, ...(pressureEnabled ? [0xd2] : []), 0xe2]
+    : [0xb1]);
   if (saved) assert(playing.some(m => m.status === 0x92 && m.data[1] > 0), 'Expected a synth note on');
   const ccValues = new Map();
   for (const {data: [cc, value]} of playing.filter(message => message.status >> 4 === 11)) {
@@ -173,7 +201,9 @@ function run(flash, nominalBaud, phase, profile) {
     ccValues.get(cc).add(value);
   }
   const controls = [...ccValues.keys()].sort((a, b) => a - b);
-  assert.deepEqual(controls, saved ? [11, 16, 48] : [7, 18]);
+  const expectedControls = profile === 'bad-pair' ? [11, 18]
+    : saved ? [11, 16, 48] : [7, 18];
+  assert.deepEqual(controls, expectedControls);
   for (const values of ccValues.values()) assert(values.size > 1, 'Expected a changing controller');
   const muted = messages.filter(message => message.cycle >= muteCycle);
   // Previously queued performance bytes may finish after the button edge.
@@ -189,21 +219,33 @@ function run(flash, nominalBaud, phase, profile) {
   ]);
   if (!phase && !saved) assert.equal(muted.length, 3);
   return {
-    nominalBaud, actualBaud: serial.baudRate, messages: messages.length,
+    nominalBaud, actualBaud: serial.baudRate,
+    framing: threeByteOnly ? 'three-byte' : 'variable-length', messages: messages.length,
     bytes: bytes.length, profile, phase, statuses, controls, enabledEdges, completedSamples,
     minVectorToReturn, maxVectorToReturn, maxEdgeToVector, maxEdgeToReturn, overlaps,
   };
 }
 
-const [, , path, baudArg, mode] = process.argv;
+const [, , path, baudArg, ...args] = process.argv;
 const nominalBaud = Number(baudArg);
-assert(path && [31250, 57600, 115200].includes(nominalBaud) && (!mode || mode === '--sweep'),
-  'Usage: node tests/check-midi.cjs <Uno .hex> <31250|57600|115200> [--sweep]');
+const validOptions = new Set(['--sweep', '--saved', '--corrupt', '--bad-pair', '--variable-length']);
+const profileOptions = args.filter(value => ['--saved', '--corrupt', '--bad-pair'].includes(value));
+const options = new Set(args);
+assert(path && [31250, 57600, 115200].includes(nominalBaud)
+    && args.every(value => validOptions.has(value))
+    && options.size === args.length
+    && profileOptions.length <= 1,
+  'Usage: node tests/check-midi.cjs <Uno .hex> <31250|57600|115200> '
+    + '[--saved|--corrupt|--bad-pair] [--variable-length] [--sweep]');
 const flash = loadUnoFlash(path);
-if (mode === '--sweep') {
+const threeByteOnly = !options.has('--variable-length');
+if (options.has('--sweep')) {
   assert.equal(nominalBaud, 31250, 'The phase sweep uses the DIN build');
+  assert.equal(threeByteOnly, false, 'The DIN sweep uses variable-length MIDI framing');
+  assert.equal(profileOptions.length, 0, 'The sweep selects its own profiles');
   for (const profile of ['fresh', 'saved']) {
-    const traces = Array.from({length: 16}, (_, phase) => run(flash, nominalBaud, phase, profile));
+    const traces = Array.from({length: 16}, (_, phase) =>
+      run(flash, nominalBaud, phase, profile, threeByteOnly));
     for (const trace of traces) console.log(JSON.stringify(trace));
     const worst = traces.reduce((a, b) => a.maxEdgeToReturn > b.maxEdgeToReturn ? a : b);
     console.log(JSON.stringify({
@@ -214,7 +256,8 @@ if (mode === '--sweep') {
     }));
   }
 } else {
-  const trace = run(flash, nominalBaud, 0, 'fresh');
+  const profile = profileOptions.length ? profileOptions[0].slice(2) : 'fresh';
+  const trace = run(flash, nominalBaud, 0, profile, threeByteOnly);
   console.log(JSON.stringify(trace));
   assert.equal(trace.overlaps, 0, 'Sample deadline missed under the reference stimulus');
 }

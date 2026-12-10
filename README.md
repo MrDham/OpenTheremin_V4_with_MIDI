@@ -1,18 +1,20 @@
 # OPEN THEREMIN V4 
 # MIDI controller firmware for rekordbox
 
-This branch builds on [MrDham V2.1](https://github.com/MrDham/OpenTheremin_V4_with_MIDI/releases/tag/V2.1). On a board without a saved MIDI configuration, the loop sends CC7 and the rod sends CC18 on channel 2. Each sends a single 7-bit value when it changes. The rod follows musical pitch, so its usable CC range depends on tuning and register. A previously saved MIDI configuration takes precedence.
+This branch builds on [MrDham V2.1](https://github.com/MrDham/OpenTheremin_V4_with_MIDI/releases/tag/V2.1). On a board without a saved MIDI configuration, the loop sends CC7 and the rod sends CC18 on channel 2. Each sends a single 7-bit value when it changes. The rod follows musical pitch, so its usable CC range depends on tuning and register. A previously saved MIDI configuration takes precedence after each stored field has passed a range check.
+
+The default build is safe for the SpikenzieLabs Serial MIDI Converter. It emits complete three-byte serial groups and suppresses the two-byte MIDI Channel Pressure message. This remains true if an older saved setup has aftertouch enabled. The preference stays in EEPROM and becomes active again in a true MIDI DIN build.
 
 The [firmware comparison and timing measurements](docs/firmware-review.md) cover the GaudiLabs and MIDI histories, Arduino builds and simulated UART output.
 
 ### First test on Windows
 
-1. Build for **Arduino Uno** (classic 16 MHz ATmega328P). Set your serial-to-MIDI bridge to the side USB COM port at **115200**, then select your loopMIDI port as the bridge output. If your bridge uses **57600**, set `OT_MIDI_BAUD` to 57600 in `build.h` and rebuild. Close the Arduino Serial Monitor so the bridge can open the COM port.
+1. Build for **Arduino Uno** (classic 16 MHz ATmega328P). Set your serial-to-MIDI bridge to the side USB COM port at **115200**, then select your loopMIDI port as the bridge output. If your bridge uses **57600** or **31250**, set `OT_MIDI_BAUD` to that value in `build.h` and rebuild. Leave `OT_MIDI_THREE_BYTE_ONLY` set to 1 for SpikenzieLabs. Close the Arduino Serial Monitor so the bridge can open the COM port.
 2. Open that virtual input in MIDI-OX with channel messages enabled. Once the firmware is running in PLAY, tap the function button to enter MUTE. At the default channel, expect `B1 7B 00` followed by `B1 78 00`. This works independently of antenna calibration. Tap again to play.
 3. After calibrating, move one hand at a time. Expect `B1 07 vv` for the loop and `B1 12 vv` for the rod (`vv` is the changing value in hex). If the board has a saved synth setup, use parameter slots 3, 4, 6, 7 and 8 to set channel 2, note lifecycle 0, trigger 127, rod CC18 and loop CC7. The original parameter guide is below.
 4. Release the input in MIDI-OX if necessary. Open MIDI Learn in rekordbox Performance mode, select the virtual port, and learn each as a 7-bit absolute knob/slider. [AlphaTheta MIDI Learn guide](https://cdn.rekordbox.com/files/20241203210623/rekordbox7.0.5_midi_learn_operation_guide_EN.pdf)
 
-For a physical MIDI OUT circuit or compatible breakout, set `OT_MIDI_BAUD` in `Software/Open_Theremin_V4/build.h` to **31250** and rebuild. Connect OUT to the interface's IN and monitor that hardware input. On a Roland UM-3G, set the matching port's THRU switch to OFF for USB capture. The base V4.5 side USB uses a CH340G USB-to-serial chip. [V4.5 schematic](https://github.com/GaudiLabs/OpenThereminV4/blob/71c73ad93ec0a0366fb0e692190a0a3ddb8e5cb7/Electronics/OpenThereminV45_Schematic.pdf)
+For a physical MIDI OUT circuit or compatible breakout, set `OT_MIDI_BAUD` to **31250** and `OT_MIDI_THREE_BYTE_ONLY` to **0** in `Software/Open_Theremin_V4/build.h`, then rebuild. Connect OUT to the interface's IN and monitor that hardware input. On a Roland UM-3G, set the matching port's THRU switch to OFF for USB capture. The base V4.5 side USB uses a CH340G USB-to-serial chip. [V4.5 schematic](https://github.com/GaudiLabs/OpenThereminV4/blob/71c73ad93ec0a0366fb0e692190a0a3ddb8e5cb7/Electronics/OpenThereminV45_Schematic.pdf)
 
 Open Source Theremin Instrument
 
@@ -53,7 +55,7 @@ Somehow, MPE also incidentaly formalized the way to interact with monophonic con
 1. Download ZIP file from the green "<> Code" icon and unzip the file in proper directory.  
 2. Open up the Arduino IDE (install it from https://www.arduino.cc/)
 3. Open the File "Open_Theremin_V4.ino"
-4. Select the UART speed for your connection in `build.h` as described above.
+4. Select the UART speed and bridge/DIN framing for your connection in `build.h` as described above.
 
    NOTES: 
    
@@ -115,6 +117,8 @@ MONOPHONIC AFTERTOUCH:
 
 It is possible to control Monophonic Aftertouch with the upper range of VOLUME ANTENNA (LOOP). 
 It works like the CC assigned to the antenna except that the CC covers the full range of the antenna sensitivity whereas Aftertouch covers the upper 50% range with a full 7 bits definition (from 0 to 127). Thus, aftertouch provides an additional control, allowing you to modulate the sound after the note has been played and has become audible. 
+
+Channel Pressure is a two-byte MIDI message. It is intentionally suppressed while `OT_MIDI_THREE_BYTE_ONLY` is 1 because the SpikenzieLabs bridge groups serial input in threes. Set the option to 0 only for a transport that understands standard variable-length MIDI, such as the physical DIN output.
 
 MUTE CAPACITIVE BUTTON: 
 

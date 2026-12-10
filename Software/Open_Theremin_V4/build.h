@@ -3,13 +3,24 @@
 #ifndef _BUILD_H
 #define _BUILD_H
 
-// Use 115200 or 57600 to match the USB serial bridge, or 31250 for DIN.
+// Use 115200 or 57600 to match the usual USB serial bridge settings.
+// MIDI DIN uses 31250, and a USB serial bridge may use any supported rate.
 // Arduino CLI can override this with compiler.cpp.extra_flags=-DOT_MIDI_BAUD=31250.
 #ifndef OT_MIDI_BAUD
 #define OT_MIDI_BAUD 115200UL
 #endif
 #if OT_MIDI_BAUD != 115200UL && OT_MIDI_BAUD != 57600UL && OT_MIDI_BAUD != 31250UL
 #error "Select 115200 or 57600 for the USB serial bridge, or 31250 for DIN."
+#endif
+
+// Three-byte serial bridges such as SpikenzieLabs cannot frame the two-byte
+// MIDI channel-pressure message. This MIDI branch defaults to bridge-safe
+// framing at every baud. A true DIN build must explicitly set this to 0.
+#ifndef OT_MIDI_THREE_BYTE_ONLY
+#define OT_MIDI_THREE_BYTE_ONLY 1
+#endif
+#if OT_MIDI_THREE_BYTE_ONLY != 0 && OT_MIDI_THREE_BYTE_ONLY != 1
+#error "OT_MIDI_THREE_BYTE_ONLY must be 0 or 1."
 #endif
 
 // Set to build with logarithmic 1V/oct pitch control voltage output

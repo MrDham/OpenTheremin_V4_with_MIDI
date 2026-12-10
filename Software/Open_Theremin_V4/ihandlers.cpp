@@ -75,7 +75,9 @@ void ihInitialiseTimer()
 
   TCCR0A = 3; //Arduino Default: Fast PWM
   TCCR0B = 3; //Arduino Default: clk I/O /64 (From prescaler)
-  TIMSK0 = 1; //Arduino Default: TOIE0: Timer/Counter0 Overflow Interrupt Enable
+  // millis(), micros() and delay() are unused during play. Leave Timer0 running
+  // for its normal pin behavior without letting its overflow ISR delay audio.
+  TIMSK0 = 0;
 }
 
 void ihInitialiseInterrupts()
@@ -92,6 +94,11 @@ void ihInitialisePitchMeasurement() //Measurement of variable frequency oscillat
   EIMSK = 0;             // Disable External Interrupts
   TCCR1A = 0;            //Normal port operation Timer 1
   TIMSK1 = (1 << TOIE1); //Timer/Counter1, Overflow Interrupt Enable
+
+  // Pitch calibration uses Arduino delay(), so restore its Timer0 timebase.
+  TCCR0A = 3;
+  TCCR0B = 3;
+  TIMSK0 = (1 << TOIE0);
 }
 
 void ihInitialiseVolumeMeasurement() //Measurement of variable frequency oscillator on Timer 0

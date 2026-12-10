@@ -70,6 +70,7 @@ class Application {
 
     void midi_setup();
     void midi_msg_send(uint8_t channel, uint8_t midi_cmd1, uint8_t midi_cmd2_val1, uint8_t midi_val2);
+    void midi_pressure_send(uint8_t channel, uint8_t pressure);
     void midi_application(uint16_t elapsedTicks);
     void calculate_note_bend ();
     void save_parameters ();

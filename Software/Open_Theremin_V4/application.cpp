@@ -81,7 +81,7 @@ static uint8_t registerValue = 2;
 static uint8_t midi_channel = 1;
 static uint8_t old_midi_channel = 1;
 static uint8_t midi_bend_range = 48;
-// Two independent CCs for rekordbox until a saved MIDI configuration is loaded.
+// Two independent three-byte CCs until a saved MIDI configuration is loaded.
 static uint8_t midi_volume_trigger = 127;
 static uint8_t flag_aftertouch_on = 0;
 static uint8_t flag_legato_on = 0;
@@ -101,6 +101,59 @@ static uint16_t old_data_pot_value = 0;
 
 static uint16_t param_pot_value = 0; 
 static uint16_t old_param_pot_value = 0; 
+
+static bool midiBendRangeIsValid(uint8_t value)
+{
+  switch (value)
+  {
+    case 1:
+    case 2:
+    case 4:
+    case 5:
+    case 7:
+    case 12:
+    case 24:
+    case 48:
+      return true;
+    default:
+      return false;
+  }
+}
+
+static bool midiCcIsValid(uint8_t value)
+{
+  return value < 128 || value == 255;
+}
+
+static bool midiCcPairIsValid(uint8_t high, uint8_t low)
+{
+  if (!midiCcIsValid(high) || !midiCcIsValid(low)) return false;
+  if (high == 255) return low == 255;
+  return low == 255 || (high < 32 && low == high + 32);
+}
+
+static void midiUartBegin()
+{
+  UCSR0B = 0;
+#if OT_MIDI_BAUD == 57600UL
+  // Match Arduino HardwareSerial's 16 MHz compatibility exception.
+  const uint16_t baudSetting = (F_CPU / 8 / OT_MIDI_BAUD - 1) / 2;
+  UCSR0A = 0;
+#else
+  const uint16_t baudSetting = (F_CPU / 4 / OT_MIDI_BAUD - 1) / 2;
+  UCSR0A = _BV(U2X0);
+#endif
+  UBRR0H = baudSetting >> 8;
+  UBRR0L = baudSetting;
+  UCSR0C = _BV(UCSZ01) | _BV(UCSZ00); // 8 data bits, no parity, 1 stop bit
+  UCSR0B = _BV(TXEN0);                // Transmit only, with no UART ISR
+}
+
+static inline void midiUartWrite(uint8_t value)
+{
+  while (!(UCSR0A & _BV(UDRE0))) {}
+  UDR0 = value;
+}
 
 Application::Application()
   : _state(PLAYING),
@@ -767,7 +820,9 @@ void Application::delay_NOP(unsigned long time)
 
 void Application::midi_setup() 
 {
-  Serial.begin(OT_MIDI_BAUD);
+  // MIDI is output-only. Polling the data register in the foreground lets the
+  // 31.25 kHz audio interrupt preempt transmission without UART-ISR jitter.
+  midiUartBegin();
       
   _midistate = MIDI_SILENT; 
 }
@@ -775,21 +830,20 @@ void Application::midi_setup()
 
 void Application::midi_msg_send(uint8_t channel, uint8_t midi_cmd1, uint8_t midi_cmd2_val1, uint8_t midi_val2) 
 {
-  uint8_t mixed_cmd1_channel; 
+  midiUartWrite((midi_cmd1 & 0xF0) | (channel & 0x0F));
+  midiUartWrite(midi_cmd2_val1 & 0x7F);
+  midiUartWrite(midi_val2 & 0x7F);
+}
 
-  mixed_cmd1_channel = (midi_cmd1 & 0xF0)| (channel & 0x0F);
-  
-  Serial.write(mixed_cmd1_channel);
-  Serial.write(midi_cmd2_val1);
-
-  if (midi_val2 < 128)
-  {
-    Serial.write(midi_val2);
-  }
-  else
-  {
-    // do nothing
-  }
+void Application::midi_pressure_send(uint8_t channel, uint8_t pressure)
+{
+#if OT_MIDI_THREE_BYTE_ONLY
+  (void)channel;
+  (void)pressure;
+#else
+  midiUartWrite(0xD0 | (channel & 0x0F));
+  midiUartWrite(pressure & 0x7F);
+#endif
 }
 
 // midi_application sends note and volume and uses pitch bend to simulate continuous picth. 
@@ -866,7 +920,7 @@ void Application::midi_application(uint16_t elapsedTicks)
     {
       if (flag_aftertouch_on == 1)
       {
-        midi_msg_send(midi_channel, 0xD0, new_midi_aftertouch_val, 255);
+        midi_pressure_send(midi_channel, new_midi_aftertouch_val);
       }
       old_midi_aftertouch_val = new_midi_aftertouch_val;
     }
@@ -945,7 +999,7 @@ void Application::midi_application(uint16_t elapsedTicks)
     {
       if (flag_aftertouch_on == 1)
       {
-        midi_msg_send(midi_channel, 0xD0, new_midi_aftertouch_val, 255);
+        midi_pressure_send(midi_channel, new_midi_aftertouch_val);
       }
       old_midi_aftertouch_val = new_midi_aftertouch_val;
     }
@@ -1103,29 +1157,55 @@ void Application::init_parameters ()
   
   if ((l_eeprom_magic_number == EEPROM_MAGIC_NUMBER) && (l_eeprom_version_number == EEPROM_VERSION_NUMBER))
   {
-    EEPROM.get(16, registerValue);
+    const uint8_t savedRegister = EEPROM.read(16);
+    if (savedRegister >= 1 && savedRegister <= 3) registerValue = savedRegister;
+
     const uint8_t savedWavetable = EEPROM.read(17);
     if (savedWavetable < 8) vWavetableSelector = savedWavetable;
-    EEPROM.get(18, midi_channel);
-    EEPROM.get(19, old_midi_channel);
-    EEPROM.get(20, midi_bend_range);
-    EEPROM.get(21, midi_volume_trigger);
-    EEPROM.get(22, flag_aftertouch_on);
-    EEPROM.get(23, flag_legato_on);
-    EEPROM.get(24, flag_pitch_bend_on);
-    EEPROM.get(25, loop_midi_cc);
-    EEPROM.get(26, rod_midi_cc);
-    EEPROM.get(27, rod_midi_cc_lo);
-    EEPROM.get(28, rod_cc_scale);
+
+    const uint8_t savedChannel = EEPROM.read(18);
+    if (savedChannel < 16) midi_channel = savedChannel;
+    old_midi_channel = midi_channel;
+
+    const uint8_t savedBendRange = EEPROM.read(20);
+    if (midiBendRangeIsValid(savedBendRange)) midi_bend_range = savedBendRange;
+
+    const uint8_t savedTrigger = EEPROM.read(21);
+    if (savedTrigger < 128) midi_volume_trigger = savedTrigger;
+
+    const uint8_t savedAftertouch = EEPROM.read(22);
+    if (savedAftertouch <= 1) flag_aftertouch_on = savedAftertouch;
+    const uint8_t savedLegato = EEPROM.read(23);
+    if (savedLegato <= 1) flag_legato_on = savedLegato;
+    const uint8_t savedPitchBend = EEPROM.read(24);
+    if (savedPitchBend <= 1) flag_pitch_bend_on = savedPitchBend;
+
+    const uint8_t savedLoopCc = EEPROM.read(25);
+    if (midiCcIsValid(savedLoopCc)) loop_midi_cc = savedLoopCc;
+    const uint8_t savedRodCc = EEPROM.read(26);
+    const uint8_t savedRodCcLow = EEPROM.read(27);
+    if (midiCcPairIsValid(savedRodCc, savedRodCcLow))
+    {
+      rod_midi_cc = savedRodCc;
+      rod_midi_cc_lo = savedRodCcLow;
+    }
+
+    uint32_t savedRodScale;
+    EEPROM.get(28, savedRodScale);
+    if (savedRodScale >= 1 && savedRodScale <= 128) rod_cc_scale = savedRodScale;
   }
+
 }
 
 void Application::save_parameters ()
 {
+  const uint16_t invalidMagicNumber = 0;
+  EEPROM.put(12, invalidMagicNumber);
+
   EEPROM.put(16, registerValue);
   EEPROM.update(17, vWavetableSelector);
   EEPROM.put(18, midi_channel);
-  EEPROM.put(19, old_midi_channel);
+  EEPROM.put(19, midi_channel);
   EEPROM.put(20, midi_bend_range);
   EEPROM.put(21, midi_volume_trigger);
   EEPROM.put(22, flag_aftertouch_on);
@@ -1136,8 +1216,8 @@ void Application::save_parameters ()
   EEPROM.put(27, rod_midi_cc_lo);
   EEPROM.put(28, rod_cc_scale);
 
-  EEPROM.put(12, EEPROM_MAGIC_NUMBER);
   EEPROM.put(14, EEPROM_VERSION_NUMBER);
+  EEPROM.put(12, EEPROM_MAGIC_NUMBER);
 }
 
 

@@ -1,0 +1,17 @@
+{
+  "name": "opentheremin-v4-verification",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Reproducible Uno firmware verification for OpenTheremin V4 MIDI",
+  "scripts": {
+    "test": "node run-verification.cjs",
+    "test:prebuilt": "node run-verification.cjs --skip-build",
+    "test:syntax": "node --check check-midi.cjs && node --check run-verification.cjs"
+  },
+  "devDependencies": {
+    "avr8js": "0.21.1"
+  },
+  "engines": {
+    "node": ">=20.19.0"
+  }
+}

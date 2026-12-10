@@ -125,6 +125,19 @@ static uint8_t rod_midi_cc = 18;
 static uint8_t rod_midi_cc_lo = 255; 
 static uint32_t rod_cc_scale = 128;
 
+// Controller values are cached to avoid flooding the UART. Configuration
+// changes need one explicit snapshot even when the player's hands are still.
+static bool refresh_midi_loop_cc = true;
+static bool refresh_midi_rod_cc = true;
+static bool refresh_midi_aftertouch = true;
+
+static inline void requestMidiControllerRefresh()
+{
+  refresh_midi_loop_cc = true;
+  refresh_midi_rod_cc = true;
+  refresh_midi_aftertouch = true;
+}
+
 // tweakable paramameters
 #define VELOCITY_SENS  11 // How easy it is to reach highest velocity (127). Something betwen 5 and 12.
 //#define PLAYER_ACCURACY  0.2 // between 0 (very accurate players) and 0.5 (not accurate at all)
@@ -448,6 +461,7 @@ mloop: // Main loop avoiding the GCC "optimization"
       HW_LED1_ON;
       HW_LED2_OFF;
       _midistate = MIDI_SILENT;
+      requestMidiControllerRefresh();
     }
     else
     {
@@ -501,6 +515,7 @@ mloop: // Main loop avoiding the GCC "optimization"
       ; // NOP
     _state = PLAYING;
     _midistate = MIDI_SILENT;
+    requestMidiControllerRefresh();
   };
 
 
@@ -1015,13 +1030,14 @@ void Application::midi_application(uint16_t elapsedTicks)
   {
   case MIDI_SILENT:  
     // Always refresh midi loop antena cc. 
-    if (new_midi_loop_cc_val != old_midi_loop_cc_val)
+    if (refresh_midi_loop_cc || new_midi_loop_cc_val != old_midi_loop_cc_val)
     {
       if (loop_midi_cc < 128)
       {
         midi_msg_send(midi_channel, 0xB0, loop_midi_cc, new_midi_loop_cc_val);
       }
       old_midi_loop_cc_val = new_midi_loop_cc_val;
+      refresh_midi_loop_cc = false;
     }
     else
     {
@@ -1029,13 +1045,14 @@ void Application::midi_application(uint16_t elapsedTicks)
     }
 
     // Always refresh aftertouch. 
-    if (new_midi_aftertouch_val != old_midi_aftertouch_val)
+    if (refresh_midi_aftertouch || new_midi_aftertouch_val != old_midi_aftertouch_val)
     {
       if (flag_aftertouch_on == 1)
       {
         midi_pressure_send(midi_channel, new_midi_aftertouch_val);
       }
       old_midi_aftertouch_val = new_midi_aftertouch_val;
+      refresh_midi_aftertouch = false;
     }
     else
     {
@@ -1043,7 +1060,7 @@ void Application::midi_application(uint16_t elapsedTicks)
     }
 
     // Always refresh midi rod antena cc if applicable. 
-    if (rod_cc_changed)
+    if (refresh_midi_rod_cc || rod_cc_changed)
     {
       if (rod_midi_cc < 128) 
       {
@@ -1054,6 +1071,7 @@ void Application::midi_application(uint16_t elapsedTicks)
         }
       }
       old_midi_rod_cc_val = new_midi_rod_cc_val;
+      refresh_midi_rod_cc = false;
     }
     else
     {
@@ -1077,7 +1095,7 @@ void Application::midi_application(uint16_t elapsedTicks)
       // velocity numerator can exceed the range of a 16-bit int.
       const int32_t velocityChange = (int32_t)VELOCITY_SENS * midi_volume_trigger * delta_loop_cc_val;
       const int32_t calculatedVelocity = ((127 - midi_volume_trigger) >> 1) + velocityChange / elapsedTicks;
-      midi_velocity = min(abs(calculatedVelocity), 127L);
+      midi_velocity = (uint8_t)min(max(abs(calculatedVelocity), 1L), 127L);
 
       
       // Play the note
@@ -1094,13 +1112,14 @@ void Application::midi_application(uint16_t elapsedTicks)
   
   case MIDI_PLAYING:  
     // Always refresh midi loop antena cc. 
-    if (new_midi_loop_cc_val != old_midi_loop_cc_val)
+    if (refresh_midi_loop_cc || new_midi_loop_cc_val != old_midi_loop_cc_val)
     {
       if (loop_midi_cc < 128)
       {
         midi_msg_send(midi_channel, 0xB0, loop_midi_cc, new_midi_loop_cc_val);
       }
       old_midi_loop_cc_val = new_midi_loop_cc_val;
+      refresh_midi_loop_cc = false;
     }
     else
     {
@@ -1108,13 +1127,14 @@ void Application::midi_application(uint16_t elapsedTicks)
     }
 
     // Always refresh aftertouch. 
-    if (new_midi_aftertouch_val != old_midi_aftertouch_val)
+    if (refresh_midi_aftertouch || new_midi_aftertouch_val != old_midi_aftertouch_val)
     {
       if (flag_aftertouch_on == 1)
       {
         midi_pressure_send(midi_channel, new_midi_aftertouch_val);
       }
       old_midi_aftertouch_val = new_midi_aftertouch_val;
+      refresh_midi_aftertouch = false;
     }
     else
     {
@@ -1122,7 +1142,7 @@ void Application::midi_application(uint16_t elapsedTicks)
     }
 
     // Always refresh midi rod antena cc if applicable. 
-    if (rod_cc_changed)
+    if (refresh_midi_rod_cc || rod_cc_changed)
     {
       if (rod_midi_cc < 128) 
       {
@@ -1133,6 +1153,7 @@ void Application::midi_application(uint16_t elapsedTicks)
         }
       }
       old_midi_rod_cc_val = new_midi_rod_cc_val;
+      refresh_midi_rod_cc = false;
     }
     else
     {
@@ -1406,8 +1427,15 @@ void Application::set_parameters ()
   // Else If data pot moved
   else if (abs((int32_t)data_pot_value - (int32_t)old_data_pot_value) >= 8)
   {
+    const uint8_t previous_aftertouch = flag_aftertouch_on;
+    const uint8_t previous_loop_midi_cc = loop_midi_cc;
+    const uint8_t previous_rod_midi_cc = rod_midi_cc;
+    const uint8_t previous_rod_midi_cc_lo = rod_midi_cc_lo;
+
     // Modify selected parameter
-    switch (param_pot_value >> 7)
+    // Use the last selector position which passed the 32-count movement
+    // threshold. This keeps data-pot writes in one stable menu sector.
+    switch (old_param_pot_value >> 7)
     {
     case 0:
       // Transpose
@@ -1445,7 +1473,12 @@ void Application::set_parameters ()
         midi_msg_send(old_midi_channel, 0x90, old_midi_note, 0);
         midi_msg_send(old_midi_channel, 0xB0, 0x7B, 0x00);
         midi_msg_send(old_midi_channel, 0xB0, 0x78, 0x00);
+        if (_midistate == MIDI_PLAYING)
+        {
+          _midistate = MIDI_SILENT;
+        }
         old_midi_channel = midi_channel;
+        requestMidiControllerRefresh();
       }
       break;
         
@@ -1622,6 +1655,28 @@ void Application::set_parameters ()
         break; 
       }
       break;
+    }
+
+    if (previous_loop_midi_cc != loop_midi_cc)
+    {
+      refresh_midi_loop_cc = true;
+    }
+    if (previous_rod_midi_cc != rod_midi_cc
+        || previous_rod_midi_cc_lo != rod_midi_cc_lo)
+    {
+      refresh_midi_rod_cc = true;
+    }
+    if (previous_aftertouch == 1 && flag_aftertouch_on == 0)
+    {
+      // Release pressure explicitly for native variable-length receivers.
+      // Bridge-safe builds compile this two-byte message to a no-op.
+      midi_pressure_send(midi_channel, 0);
+      old_midi_aftertouch_val = 0;
+      refresh_midi_aftertouch = false;
+    }
+    else if (previous_aftertouch == 0 && flag_aftertouch_on == 1)
+    {
+      refresh_midi_aftertouch = true;
     }
 
     // Blink the LED relatively to pot position

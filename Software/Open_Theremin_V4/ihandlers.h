@@ -27,15 +27,18 @@ extern volatile bool reenableInt1;    // Pitch read flag
 extern volatile uint8_t  vWavetableSelector;
 extern volatile uint16_t vPointerIncrement; // Table pointer increment
 
-// Only the foreground clears ready. An arrival after the fast check is picked up
-// on the next pass. An arrival after consuming the sample stays marked ready.
+// Test, consume and clear one published capture without an ISR interleaving the
+// readiness check and the 16-bit value read.
 inline bool takeCapture(volatile uint16_t &source, volatile bool &ready, uint16_t &sample) {
-  if (!ready) return false;
+  bool available;
   ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
-    sample = source;
-    ready = false;
+    available = ready;
+    if (available) {
+      sample = source;
+      ready = false;
+    }
   }
-  return true;
+  return available;
 }
 
 inline void setWavetableSampleAdvance(uint16_t val) {

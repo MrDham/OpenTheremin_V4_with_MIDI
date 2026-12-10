@@ -45,6 +45,7 @@ volatile uint16_t vPointerIncrement = 0;
 volatile uint16_t pitch = 0;           // Pitch value
 volatile uint16_t pitch_counter = 0;   // Pitch counter
 volatile uint16_t pitch_counter_l = 0; // Last value of pitch counter
+static uint16_t pending_pitch = 0;     // Staged until the input is debounced
 
 volatile bool volumeValueAvailable = 0; // Volume read flag
 volatile bool pitchValueAvailable = 0;  // Pitch read flag
@@ -54,6 +55,7 @@ volatile uint16_t vol; // Volume value
 volatile uint16_t vol_counter = 0;
 volatile uint16_t vol_counter_i = 0; // Volume counter
 volatile uint16_t vol_counter_l;     // Last value of volume counter
+static uint16_t pending_vol = 0;     // Staged until the input is debounced
 
 volatile int16_t pitchCV;              // Pitch CV value
 volatile uint16_t volCV;                // Volume CV value
@@ -162,11 +164,13 @@ ISR(INT1_vect)
   {
     const uint16_t captured = ICR1;
     pitch_counter = captured;
-    pitch = captured - pitch_counter_l;
+    pending_pitch = captured - pitch_counter_l;
     pitch_counter_l = captured;
   }
   else if (pitchSamples == 5)
   {
+    // Publish the value and readiness together from this non-nested ISR.
+    pitch = pending_pitch;
     pitchValueAvailable = true;
   }
 
@@ -177,11 +181,13 @@ ISR(INT1_vect)
   {
     const uint16_t captured = vol_counter_i;
     vol_counter = captured;
-    vol = captured - vol_counter_l;
+    pending_vol = captured - vol_counter_l;
     vol_counter_l = captured;
   }
   else if (volumeSamples == 5)
   {
+    // Publish the value and readiness together from this non-nested ISR.
+    vol = pending_vol;
     volumeValueAvailable = true;
   }
   // Output CV only if new values available

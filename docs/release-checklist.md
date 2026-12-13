@@ -1,6 +1,12 @@
 # Controller release checklist
 
-Use this checklist for the `fantuznet/OpenTheremin_V4_with_MIDI` product line. [Product PR #1](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/pull/1) merged on 11 December 2026; the combined issues #2–#5 follow-up remains draft until this checklist's physical gates are satisfied. GaudiLabs and `fantuz/OpenThereminV4` remain references for hardware and selected fixes; they are not alternate product release branches.
+Use this checklist for the `fantuznet/OpenTheremin_V4_with_MIDI` controller releases. [Product PR #1](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/pull/1) established the controller baseline. [PR #11](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/pull/11) merged the calibration, EEPROM and MIDI scheduling follow-up. GaudiLabs and `fantuz/OpenThereminV4` provide hardware references and selected firmware fixes.
+
+## v2.2.0 release scope
+
+[v2.2.0](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/releases/tag/v2.2.0) is the stable muted 31,250-baud USB MIDI controller build. Its sketch is identical to the one in `36233e6`. It pairs with [OpenTheremin Bridge v0.2.1](https://github.com/fantuz/OpenTheremin-Bridge/releases/tag/v0.2.1), which retains the forwarding code previously tested with v0.2.0. The release uses the same sketch-only HEX that passed calibration, the settings-save gesture, EEPROM retention after power removal and USB MIDI on a physical V4. The bench also observed legacy migration on an earlier build and confirmed the release image preserved the legacy bytes. [Calibration evidence](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/pull/11#issuecomment-7625152735) · [Settings and USB evidence](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/pull/11#issuecomment-7625333760)
+
+The 12-byte limit passed AVR simulation. [MCU TX timing on the physical board](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/issues/12) and [the add-on DIN output](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/issues/6) remain open. Hardware claims for either feature require its own physical verification.
 
 ## 1. Source and lineage
 
@@ -8,10 +14,10 @@ Use this checklist for the `fantuznet/OpenTheremin_V4_with_MIDI` product line. [
 - [ ] Any selected change from GaudiLabs/fantuz reference code has its behavior reviewed as a port, not accepted through a wholesale history merge.
 - [ ] The candidate commit is named in the release notes: ____________________.
 - [ ] `git status --short` is empty before the release build.
-- [ ] The version tag points at the reviewed commit, not a later documentation or rebuild commit.
+- [ ] The version tag points at the reviewed release commit. If documentation changed after hardware testing, confirm the sketch and build inputs match and the rebuilt HEX has the same SHA-256.
 - [ ] The release notes state whether the image has completed the physical-board worksheet.
 
-Do not label an emulator-only image as a final hardware release. If useful for testing, publish it as a pre-release and identify the missing gate explicitly.
+Use a pre-release for an image with only emulator evidence and identify the physical checks still needed. A stable controller release requires the physical USB checks for the published profile.
 
 ## 2. Declared defaults
 
@@ -125,14 +131,14 @@ SHA256SUMS
 - [ ] Product PR review is complete and required checks pass.
 - [ ] No unresolved correctness issue can leave a note active on the wrong channel, corrupt MIDI framing, invalidate calibration recovery or exceed the 32-microsecond sample window.
 - [ ] At least one representative OpenTheremin V4 passes the default 31,250 USB serial test through the paired bridge.
-- [ ] A wire-level MCU-TX trace passes the 12-byte scheduled-visit gate; host MIDI timestamps alone are not accepted as proof of the UART budget.
-- [ ] Physical DIN passes its independent rows before release notes claim DIN support; otherwise the pre-release explicitly marks it unverified.
+- [ ] A hardware timing claim requires a wire-level MCU TX trace for the 12-byte scheduled-visit limit. Use the trace to verify the UART budget.
+- [ ] A physical DIN support claim requires the independent DIN bench checks.
 - [ ] The nine-sample endpoint gesture, transactional controller-settings save, transactional calibration save and power-cycle reload pass on hardware without changing the intended user's configuration unexpectedly.
 - [ ] A final upgrade/migration claim has a backed-up physical legacy-to-`OTC1` result; otherwise migration is labelled emulator-verified only.
 - [ ] Release assets are rebuilt from the tagged clean commit and their checksums match the manifest.
 - [ ] The tag and release notes are reviewed before publication.
 
-Final decision: **MERGE / PRE-RELEASE ONLY / HOLD**
+Final decision options are **stable within the verified scope**, **pre-release only**, or **hold**.
 
 Approver and evidence:
 

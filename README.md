@@ -1,19 +1,21 @@
 # OpenTheremin V4 MIDI controller firmware
 
 [![Firmware verification](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/actions/workflows/firmware-verification.yml/badge.svg?branch=main)](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/actions/workflows/firmware-verification.yml)
+[![Firmware release](https://img.shields.io/github/v/release/fantuznet/OpenTheremin_V4_with_MIDI?label=firmware)](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/releases/latest)
 [![Arduino Uno](https://img.shields.io/badge/Arduino-Uno-00878F?logo=arduino&logoColor=white)](#installation)
-[![OpenTheremin Bridge v0.2.0](https://img.shields.io/badge/OpenTheremin%20Bridge-v0.2.0-1769AA)](https://github.com/fantuz/OpenTheremin-Bridge/releases/tag/v0.2.0)
+[![OpenTheremin Bridge](https://img.shields.io/github/v/release/fantuz/OpenTheremin-Bridge?label=OpenTheremin%20Bridge)](https://github.com/fantuz/OpenTheremin-Bridge/releases/latest)
 [![License GPLv3](https://img.shields.io/badge/license-GPLv3-blue)](LICENSE)
 
 Use an OpenTheremin V4 as a hands-free MIDI controller for rekordbox or another MIDI app. The Arduino firmware reads the two antennas and sends MIDI over the instrument's USB serial connection at **31,250 baud**. The default controller profile mutes the built-in audio and maps both antennas to MIDI Control Change messages.
+
+[OpenTheremin Bridge](https://github.com/fantuz/OpenTheremin-Bridge) is the companion desktop app and CLI. It reads this firmware's USB serial stream and forwards the MIDI messages to an output your music software can use.
 
 ## Downloads and compatibility
 
 | Component | Availability |
 | --- | --- |
-| Arduino firmware | [Source from merged PR #11](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/archive/36233e62af2353aa6ef2218009e6fa697877a3ce.zip). Build the sketch for **Arduino Uno** using the [installation steps](#installation). |
-| Firmware HEX candidate | `v2.2.0-rc.1` is staged as an unpublished draft. Use the source build in the meantime. [Firmware release checklist](docs/release-checklist.md) |
-| Desktop Bridge | [v0.2.0 installers and portable downloads](https://github.com/fantuz/OpenTheremin-Bridge/releases/tag/v0.2.0) for Windows x64, macOS Apple Silicon, and Linux x86-64. The host app forwards USB serial traffic to a native MIDI destination. |
+| Arduino firmware | [Stable v2.2.0 release](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/releases/tag/v2.2.0) · [Source ZIP](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/archive/refs/tags/v2.2.0.zip) · [Sketch-only HEX](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/releases/download/v2.2.0/OpenThereminV4-controller-31250-bridge3-muted-v2.2.0.hex) · [SHA-256 checksums](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/releases/download/v2.2.0/SHA256SUMS) |
+| Desktop Bridge | [Latest stable installers and portable downloads](https://github.com/fantuz/OpenTheremin-Bridge/releases/latest) for Windows x64, macOS Apple Silicon, and Linux x86-64. Use [Bridge v0.2.1](https://github.com/fantuz/OpenTheremin-Bridge/releases/tag/v0.2.1) with this release. Windows hardware test evidence for earlier Bridge builds is listed below. |
 
 The firmware builds on [MrDham V2.1](https://github.com/MrDham/OpenTheremin_V4_with_MIDI/releases/tag/V2.1), a fork of [GaudiLabs/OpenThereminV4](https://github.com/GaudiLabs/OpenThereminV4). [fantuz/OpenThereminV4](https://github.com/fantuz/OpenThereminV4) tracks the GaudiLabs reference line for hardware and firmware comparisons. This controller fork keeps the original eight-position [settings menu](#settings) and [calibration and save gestures](#calibration-and-configuration-saving).
 
@@ -50,7 +52,7 @@ See the [verification matrix](docs/verification.md), [firmware timing comparison
 
 ## Installation
 
-1. Download and extract the [firmware source ZIP](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/archive/36233e62af2353aa6ef2218009e6fa697877a3ce.zip). Keep the whole `Open_Theremin_V4` folder together.
+1. Download and extract the [v2.2.0 firmware source ZIP](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/archive/refs/tags/v2.2.0.zip). Keep the whole `Open_Theremin_V4` folder together.
 2. Open [`Software/Open_Theremin_V4/Open_Theremin_V4.ino`](Software/Open_Theremin_V4/Open_Theremin_V4.ino) in Arduino IDE. Install **Arduino AVR Boards** in Boards Manager if needed. Firmware CI uses AVR Boards 1.8.8. Select **Tools → Board → Arduino AVR Boards → Arduino Uno** for the V4's 16 MHz ATmega328P. [Arduino IDE upload guide](https://support.arduino.cc/hc/en-us/articles/4733418441116-Upload-a-sketch-in-Arduino-IDE)
 3. Connect the Theremin's side USB port. Temporarily disconnect the rear ribbon cable on the Eurorack version. Select the instrument's port under **Tools → Port**. Close the Bridge and any serial monitor before uploading.
 4. Leave [`build.h`](Software/Open_Theremin_V4/build.h) at its defaults for USB serial through the Bridge. Click **Verify**, then **Upload**. The firmware uses 31,250 baud, three-byte MIDI compatibility, and muted audio.

@@ -14,6 +14,7 @@
 //   node tests/check-midi.cjs path/to/Open_Theremin_V4.ino.hex 31250 --loop-reassign
 //   node tests/check-midi.cjs path/to/Open_Theremin_V4.ino.hex 31250 --rod-reassign
 //   node tests/check-midi.cjs path/to/Open_Theremin_V4.ino.hex 31250 --variable-length --aftertouch-toggle
+//   node tests/check-midi.cjs path/to/audio/Open_Theremin_V4.ino.hex 31250 --audio-enabled --audio-play
 //   node tests/check-midi.cjs path/to/default/Open_Theremin_V4.ino.hex 31250 --stress-default
 //   node tests/check-midi.cjs path/to/native-din/Open_Theremin_V4.ino.hex 31250 --saved --variable-length --stress-expressive
 // A single run accepts nominal baud 31250, 57600, or 115200. Bridge-safe
@@ -48,6 +49,20 @@ const stressDurationMs = 1120;
 
 const scenarios = Object.freeze({
   baseline: Object.freeze({durationMs: 126, mute: true, events: []}),
+  audio: Object.freeze({
+    durationMs: 960,
+    mute: true,
+    muteMs: 900,
+    // The input clock continues after PD2 stops. Use the real lower-row menu.
+    events: Object.freeze([
+      {ms: 285, channel: 6, raw: 64},
+      {ms: 295, channel: 7, raw: 64},   // -1 octave
+      {ms: 355, channel: 7, raw: 960},  // +1 octave
+      {ms: 415, channel: 7, raw: 512},  // center
+      {ms: 470, channel: 6, raw: 192},  // timbre
+      ...Array.from({length: 8}, (_, i) => ({ms: 480 + i * 48, channel: 7, raw: i * 128 + 64})),
+    ]),
+  }),
   channelChange: Object.freeze({
     durationMs: 330,
     mute: false,
@@ -724,6 +739,64 @@ function analyzeSchedulerStress(messages, plan, settings, threeByteOnly, nominal
   };
 }
 
+// Reconstruct U6 words from the compiled Uno firmware. Use a fixed reference
+// near 440 Hz and look for changes in harmonic content as the user turns Value.
+function checkAudio(bytes, muteCycle, sourceStopCycle) {
+  const samples = [];
+  for (let i = 0; i < bytes.length; i += 2) {
+    assert.equal(bytes[i] >> 4, 7, 'Unexpected audio DAC configuration');
+    samples.push(((bytes[i] & 15) << 8 | bytes[i + 1]) - 2048);
+  }
+  // Anchor to the last complete sample so setup time cannot move the windows.
+  const rate = cpuHz / samplePeriod;
+  const at = ms => samples.length + Math.round((ms * cyclesPerMs - sourceStopCycle) / samplePeriod);
+  const span = (from, to) => samples.slice(at(from), at(to));
+  const rms = a => Math.sqrt(a.reduce((v, x) => v + x * x, 0) / a.length);
+  const level = rms(span(255, 280));
+  assert.equal(rms(span(120, 150)), 0, 'Closed loop must silence the DAC');
+  const halfGain = rms(span(200, 218)) / level;
+  assert(halfGain > 0.19 && halfGain < 0.35, 'Half loop should give roughly quarter gain');
+  assert(level > 1000 && level < 1600, 'Expected a full-level tone');
+  function frequency(a) {
+    // Positive-going zero crossings on the first (nearly sinusoidal) timbre.
+    const crossings = [];
+    for (let i = 1; i < a.length; i++) {
+      if (a[i - 1] <= 0 && a[i] > 0) crossings.push(i - a[i] / (a[i] - a[i - 1]));
+    }
+    assert(crossings.length > 3, 'Missing periodic waveform');
+    return (crossings.length - 1) * rate / (crossings.at(-1) - crossings[0]);
+  }
+  const pitches = [[250, 280], [310, 345], [370, 405], [430, 465]]
+    .map(window => frequency(span(...window)));
+  for (const [i, hz] of [440,220,880,440].entries()) {
+    assert(Math.abs(pitches[i] - hz) < 3, 'Register ' + i + ' measured ' + pitches[i] + ' Hz');
+  }
+  const timbres = new Set();
+  for (let i = 0; i < 8; i++) {
+    const a = span(490 + i * 48, 525 + i * 48);
+    assert(Math.min(...a) < -1200 && Math.max(...a) > 1200, 'Missing timbre ' + (i + 1));
+    // Relative harmonic amplitudes distinguish waveforms independent of start phase.
+    const magnitudes = Array.from({length: 6}, (_, h) => {
+      let re = 0, im = 0;
+      for (const [n, value] of a.entries()) {
+        const theta = 2 * Math.PI * (h + 1) * pitches[0] * n / rate;
+        const sample = value * (1 - Math.cos(2 * Math.PI * n / (a.length - 1)));
+        re += sample * Math.cos(theta);
+        im += sample * Math.sin(theta);
+      }
+      return Math.hypot(re, im);
+    });
+    assert(magnitudes[0] > 200 * a.length, 'Missing fundamental in timbre ' + (i + 1));
+    timbres.add(magnitudes.slice(1).map(m => Math.round(100 * m / magnitudes[0])).join(','));
+  }
+  assert.equal(timbres.size, 8, 'Expected eight distinct timbres');
+  const muteMs = muteCycle / cyclesPerMs;
+  assert(rms(span(muteMs - 12, muteMs)) > 300, 'Expected a sounding note before Mute');
+  const tail = samples.slice(at(muteMs + 10));
+  assert(tail.length >= 1000 && tail.every(v => v === 0), 'Mute must silence U6 even if PD2 stops');
+  console.log(JSON.stringify({pitches, halfGain, timbres: timbres.size, silentSamples: tail.length}));
+}
+
 function run(flash, nominalBaud, phase, profile, threeByteOnly, audioMuted,
     scenarioName = 'baseline', calibrationProfile = 'valid-default') {
   const scenario = scenarios[scenarioName];
@@ -899,8 +972,9 @@ function run(flash, nominalBaud, phase, profile, threeByteOnly, audioMuted,
   // EEPROM. Keep the performance stimulus relative to completed startup so
   // this one profile observes the same play interval as all other boots.
   const startupAllowanceMs = calibrationProfile === 'legacy' ? 100 : 0;
+  const audioTest = scenarioName === 'audio';
   const muteCycle = scenario.mute
-    ? (80 + startupAllowanceMs) * cyclesPerMs + (phase * 1601) % 32000
+    ? ((scenario.muteMs ?? 80) + startupAllowanceMs) * cyclesPerMs + (phase * 1601) % 32000
     : Infinity;
   const stopCycle = (scenario.durationMs + startupAllowanceMs) * cyclesPerMs;
   // A full 12-byte DIN burst occupies 3.84 ms. Stop the stress clock five
@@ -951,13 +1025,18 @@ function run(flash, nominalBaud, phase, profile, threeByteOnly, audioMuted,
         cpu.data[t1.ICR + 1] = cpu.data[t1.TCNT + 1];
         cpu.setInterruptFlag(captureIRQ);
       }
-      nextPitch += stressPlan ? pitchHalfPeriod
+      // Step from 20,800 to 19,164 Timer1 cycles and settle near A4 at center trim.
+      nextPitch += audioTest ? (cpu.cycles < 100 * cyclesPerMs ? 10400 : 9582)
+        : stressPlan ? pitchHalfPeriod
         : (cpu.cycles < 40 * cyclesPerMs ? 9000 : 6800);
     }
-    if (cpu.cycles >= nextVolume) {
+    // Finish the final pulse, then hold PD2 low before Mute.
+    if (cpu.cycles >= nextVolume && (!audioTest || volume || cpu.cycles < 875 * cyclesPerMs)) {
       volume = !volume;
       portD.setPin(2, volume);
-      nextVolume += stressPlan ? volumeHalfPeriod
+      nextVolume += audioTest
+        ? (cpu.cycles < 165 * cyclesPerMs ? 6000 : cpu.cycles < 220 * cyclesPerMs ? 8400 : 11300)
+        : stressPlan ? volumeHalfPeriod
         : (cpu.cycles < 40 * cyclesPerMs ? 7500 : 9800);
     }
     const press = stressPlan
@@ -1107,6 +1186,11 @@ function run(flash, nominalBaud, phase, profile, threeByteOnly, audioMuted,
       [0xb0 | channel, 123, 0], [0xb0 | channel, 120, 0],
     ]);
     if (!phase && !saved && profile !== 'legacy') assert.equal(muted.length, 3);
+  } else if (audioTest) {
+    assert(!audioMuted && !saved && nominalBaud === 31250, 'Use the fresh audio-enabled build');
+    assert.deepEqual(messages.slice(-3).map(messageBytes),
+      [[0x91, 0, 0], [0xb1, 123, 0], [0xb1, 120, 0]], 'MIDI panic with no volume edges');
+    checkAudio(audioBytes, muteCycle, sourceStopCycle);
   } else if (scenarioName === 'channelChange') {
     assert(saved, 'Channel-change regression requires saved note settings');
     const oldChannel = expectedSettings.channel;
@@ -1237,6 +1321,7 @@ const calibrationProfileNames = new Map([
   ['--cal-invalid-legacy', 'invalid-legacy'],
 ]);
 const scenarioNames = new Map([
+  ['--audio-play', 'audio'],
   ['--channel-change', 'channelChange'],
   ['--loop-reassign', 'loopReassign'],
   ['--rod-reassign', 'rodReassign'],
@@ -1267,7 +1352,7 @@ assert(path && [31250, 57600, 115200].includes(nominalBaud)
     + '--cal-bad-semantic|--cal-torn|--cal-dual|--cal-wrap|--cal-tie|--cal-legacy|'
     + '--cal-invalid-legacy] '
     + '[--channel-change|--loop-reassign|--rod-reassign|--aftertouch-toggle] '
-    + '[--variable-length] [--audio-enabled] [--sweep] '
+    + '[--variable-length] [--audio-enabled] [--audio-play] [--sweep] '
     + '[--stress-default|--stress-expressive]');
 const flash = loadUnoFlash(path);
 const threeByteOnly = !options.has('--variable-length');
@@ -1287,7 +1372,7 @@ function assertTiming(trace) {
 if (stressOptions.length) {
   const expressive = options.has('--stress-expressive');
   assert.equal(nominalBaud, 31250, 'Scheduler stress is defined at DIN MIDI baud');
-  assert.equal(audioMuted, true, 'Scheduler stress uses the controller-only build');
+  assert(audioMuted || !expressive, 'Expressive stress requires the native DIN build');
   assert.equal(calibrationProfileOptions.length, 0,
     'Scheduler stress boots from the normal valid calibration record');
   if (expressive) {
@@ -1327,7 +1412,8 @@ if (stressOptions.length) {
       'The 32-phase expressive stress did not force the paired-rod legato deferral path');
   }
   console.log(JSON.stringify({
-    summary: expressive ? 'expressive scheduler stress' : 'default scheduler stress',
+    summary: expressive ? 'expressive scheduler stress'
+      : audioMuted ? 'default scheduler stress' : 'audio scheduler stress',
     phases: phaseCount,
     durationMs: stressDurationMs,
     maxScheduledBurstBytes: Math.max(...traces.map(trace =>

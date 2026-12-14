@@ -2,7 +2,7 @@
 
 #include <avr/pgmspace.h>
 
-const int16_t sine_table8[1024] PROGMEM = {\
+const int16_t sine_table8[] PROGMEM = {\
 11,
 42,
 47,
@@ -992,7 +992,7 @@ const int16_t sine_table8[1024] PROGMEM = {\
 -126,
 -122,
 -118,
--115
+-115,
 -111,
 -107,
 -103,
@@ -1028,3 +1028,10 @@ const int16_t sine_table8[1024] PROGMEM = {\
 -13,
 0
 };
+
+// An omitted comma between two negative samples forms a valid subtraction.
+// Infer the length so the compiler detects the shortened waveform.
+#ifdef __cplusplus
+static_assert(sizeof(sine_table8) / sizeof(sine_table8[0]) == 1024,
+              "Timbre 8 requires exactly 1024 samples");
+#endif

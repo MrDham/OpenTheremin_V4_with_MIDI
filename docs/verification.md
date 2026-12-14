@@ -66,7 +66,7 @@ Actual automated execution is:
 | Shared 31,250, muted, three-byte | Full boot-record selection and rejection suite for controller settings and calibration; legacy erasure/migration; channel-change selector boundary; stationary loop/rod reassignment; 16 fresh plus 16 saved interrupt phases; and a greater-than-one-second default scheduler stress. |
 | Variable-length 31,250 | Saved expressive baseline, stationary Channel Pressure enable/release, and 32 unique greater-than-one-second expressive stress phases covering atomic rod pairs, lifecycle ordering, deliberate coalescing, controller age, scheduler slip and the paired-rod legato-deferral path. |
 | USB-only 115,200 | Fresh-default baseline, three-byte framing, UART configuration, mute and interrupt timing. |
-| Audio-enabled 31,250 | 16 fresh plus 16 saved interrupt phases, one U6 write per sample and shared-LDAC checks. |
+| Audio-enabled 31,250 | 16 fresh plus 16 saved interrupt phases, one U6 write per sample and shared-LDAC checks. The [audio profile](audio.md) also exercises the default MIDI stress pattern, three register settings, eight distinct spectra, approximate quarter gain at half loop level, silence with missing loop edges, and calibration timeout with exclusive SPI access. |
 | Calibration logic sketch | 36 deterministic assertions for nine-sample endpoint medians and successful, invalid, flat, unbracketed, non-monotonic and exhausted bounded-solver paths. |
 | Default-image fault/timeout harnesses | Interrupted legacy-calibration migration with next-boot retry; short Mute panic while PD3 is absent; 2.080-second long hold and bounded missing-reference timeout; EEPROM/DAC rollback, Timer2 restoration and both-off failure latch. |
 

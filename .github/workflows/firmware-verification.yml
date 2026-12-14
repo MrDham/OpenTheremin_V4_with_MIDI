@@ -51,11 +51,26 @@ jobs:
       - name: Compile and verify firmware matrix
         run: npm --prefix tests test
 
-      - name: Preserve compiled Uno firmware
-        if: always()
+      # Stage the two verified sketch-only images. The hidden build directory
+      # also contains bootloader images and the calibration test sketch.
+      - name: Prepare audio and MIDI-only downloads
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/uno-downloads"
+          cp tests/.build/audio/Open_Theremin_V4.ino.hex "$RUNNER_TEMP/uno-downloads/OpenThereminV4-audio-midi-31250.hex"
+          cp tests/.build/default/Open_Theremin_V4.ino.hex "$RUNNER_TEMP/uno-downloads/OpenThereminV4-midi-only-31250.hex"
+          cd "$RUNNER_TEMP/uno-downloads"
+          test -s OpenThereminV4-audio-midi-31250.hex
+          test -s OpenThereminV4-midi-only-31250.hex
+          sha256sum OpenThereminV4-audio-midi-31250.hex OpenThereminV4-midi-only-31250.hex > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Preserve verified Uno firmware
         uses: actions/upload-artifact@v7
         with:
           name: opentheremin-v4-uno-firmware
-          path: tests/.build/**/*.hex
-          if-no-files-found: ignore
+          path: ${{ runner.temp }}/uno-downloads/
+          if-no-files-found: error
           retention-days: 14

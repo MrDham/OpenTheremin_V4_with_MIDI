@@ -107,9 +107,12 @@ function makeSettingsRecord(settings, sequence) {
   return record;
 }
 
-const [, , hexPath] = process.argv;
-assert(hexPath && process.argv.length === 3,
-  'Usage: node tests/check-calibration-timeout.cjs <Uno .hex>');
+const [, , hexPath, flag] = process.argv;
+const audioEnabled = flag === '--audio-enabled';
+assert(hexPath && process.argv.length === (audioEnabled ? 4 : 3),
+  'Usage: node tests/check-calibration-timeout.cjs <Uno .hex> [--audio-enabled]');
+// Three 150 ms prompts precede the missing-reference measurement.
+const promptMs = audioEnabled ? 450 : 0;
 
 const cpu = new avr.CPU(loadUnoFlash(hexPath));
 const portB = new avr.AVRIOPort(cpu, avr.portBConfig);
@@ -130,9 +133,20 @@ const eepromBefore = eeprom.memory.slice();
 new avr.AVREEPROM(cpu, eeprom);
 
 const dac2Bytes = [];
+const stoppedAudioBytes = [];
 const midiBytes = [];
 spi.onByte = value => {
-  if (!(cpu.data[avr.portBConfig.PORT] & 0x02)) dac2Bytes.push(value);
+  if (audioEnabled && !(cpu.data[avr.portBConfig.PORT] & 0x04)
+      && !(cpu.data[avr.INT1.EIMSK] & 2)) stoppedAudioBytes.push(value);
+  if (!(cpu.data[avr.portBConfig.PORT] & 0x02)) {
+    assert(cpu.data[avr.portBConfig.PORT] & 0x04, 'U6 and DAC2 both selected');
+    // PD3 is absent, so inspect exclusion even if no interrupt happens to fire.
+    if (dac2Bytes.length >= 4) {
+      assert(!(cpu.data[avr.INT1.EIMSK] & 2) || !cpu.interruptsEnabled,
+        'Calibration restore must exclude the audio ISR while using SPI');
+    }
+    dac2Bytes.push(value);
+  }
   cpu.addClockEvent(() => spi.completeTransfer(0), spi.transferCycles);
 };
 serial.onByteTransmit = value => midiBytes.push({cycle: cpu.cycles, value});
@@ -160,7 +174,7 @@ const shortPressCycle = 100 * cyclesPerMs;
 const shortReleaseCycle = shortPressCycle + 20 * cyclesPerMs;
 const resumeClockCycle = shortReleaseCycle + 30 * cyclesPerMs;
 const longPressCycle = 200 * cyclesPerMs;
-const absoluteDeadline = longPressCycle + 4400 * cyclesPerMs;
+const absoluteDeadline = longPressCycle + (4400 + promptMs) * cyclesPerMs;
 let sample = false;
 let pitch = false;
 let volume = false;
@@ -312,7 +326,7 @@ assert(midiBytes[panicStart + 8].cycle < resumeClockCycle,
   'Mute panic must finish before the external scheduler clock resumes');
 
 const holdCycles = enteredCycle - longPressCycle;
-const timeoutCycles = failedCycle - enteredCycle;
+const timeoutCycles = failedCycle - enteredCycle - promptMs * cyclesPerMs;
 assert(holdCycles >= 2050 * cyclesPerMs && holdCycles < 2150 * cyclesPerMs,
   `Calibration hold deadline was outside tolerance: ${holdCycles} cycles`);
 assert(timeoutCycles >= 1980 * cyclesPerMs && timeoutCycles < 2050 * cyclesPerMs,
@@ -324,7 +338,12 @@ assert.deepEqual(timer2Snapshot(), savedTimer2,
 assert.deepEqual(eeprom.memory, eepromBefore,
   'Failed calibration must leave every EEPROM byte unchanged');
 
-assert.equal(dac2Bytes.length % 2, 0, 'DAC2 writes must be complete words');
+assert(cpu.data[avr.INT1.EIMSK] & 2, 'Calibration must resume the sample interrupt');
+if (audioEnabled) {
+  assert.deepEqual(stoppedAudioBytes, [0x78, 0x00],
+    'Silence the last prompt sample before the calibration measurements');
+}
+assert.equal(dac2Bytes.length, 8, 'Expected startup and rollback DAC2 pairs');
 const dac2Words = [];
 for (let index = 0; index < dac2Bytes.length; index += 2) {
   dac2Words.push((dac2Bytes[index] << 8) | dac2Bytes[index + 1]);
@@ -346,6 +365,7 @@ console.log(JSON.stringify({
   noClockMutePanicMs: mutePanicCycles / cyclesPerMs,
   holdCycles,
   holdMs: holdCycles / cyclesPerMs,
+  promptMs,
   timeoutCycles,
   timeoutMs: timeoutCycles / cyclesPerMs,
   finalLeds: 'both-off',

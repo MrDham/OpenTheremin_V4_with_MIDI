@@ -178,6 +178,13 @@ for (const testCase of defaultCases) {
 }
 verify('audio', 31250, ['--audio-enabled', '--sweep'],
   'audio enabled: strict scheduler phase sweep');
+verify('audio', 31250, ['--audio-enabled', '--stress-default'],
+  'audio enabled: one-second scheduler stress');
+verify('audio', 31250, ['--audio-enabled', '--audio-play'],
+  'audio enabled: register, timbre, gain and mute with missing volume input');
+const audioProfile = buildProfiles.find(profile => profile.name === 'audio');
+runCommand(process.execPath, [calibrationTimeoutHarnessPath, hexPathFor(audioProfile),
+  '--audio-enabled'], 'audio enabled: prompt delay and calibration rollback SPI exclusion');
 verify('usb115', 115200, [], 'USB serial 115200: fresh defaults');
 verify('native-din', 31250, ['--saved', '--variable-length'],
   'native DIN: variable-length channel pressure');

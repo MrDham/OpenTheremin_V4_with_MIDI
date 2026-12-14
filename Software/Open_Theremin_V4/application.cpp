@@ -673,6 +673,11 @@ mloop: // Main loop avoiding the GCC "optimization"
     {
       HW_LED1_OFF;
       HW_LED2_ON;
+#if !OT_MUTE_AUDIO
+      // A lost loop input must not leave the last note sounding. Silence the
+      // next generated sample before the foreground waits for MIDI TX space.
+      setAudioVolume(0);
+#endif
       // Mute is safety traffic, so do not defer it to the INT1-driven MIDI
       // scheduler. If the external sample clock has stopped, a queued panic
       // would otherwise never reach the receiver.
@@ -941,6 +946,10 @@ bool Application::calibrate()
   InitialisePitchMeasurement();
   interrupts();
   SPImcpDACinit();
+#if !OT_MUTE_AUDIO
+  // INT1 is stopped. The last prompt sample may still be latched on U6.
+  SPImcpDACmute();
+#endif
 
   bool success = GetQMeasurement(qTicks)
       && calibrate_pitch(qTicks, candidate.pitchDac)
@@ -976,8 +985,13 @@ bool Application::calibrate()
     volCalibrationBase = previous.volumePeriod;
   }
 
+  // Capture required INT1 above. Keep it out of the shared SPI bus just
+  // for the two tuning words, on both commit and rollback. Timer1 input
+  // capture and the volume edge interrupt can continue during these writes.
+  disableInt1();
   SPImcpDAC2Asend(pitchDAC);
   SPImcpDAC2Bsend(volumeDAC);
+  enableInt1();
   return success;
 }
 

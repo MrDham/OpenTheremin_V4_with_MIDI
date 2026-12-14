@@ -40,6 +40,7 @@ class Application {
     AppMode  _mode;
     AppMidiState _midistate;
         
+    void updateVolume(uint16_t volumePotValue, int32_t &filteredPeriod);
     bool calibrate();
     bool calibrate_pitch(uint32_t qTicks, uint16_t &candidateDac);
     bool calibrate_volume(uint32_t qTicks, uint16_t &candidateDac);

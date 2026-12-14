@@ -59,7 +59,23 @@ After switching Timer1 back to play mode, the firmware allows 10 ms for normal a
 
 Downgrade caveat: after a valid `OTC1` record exists, bytes 0–11 are no longer consulted. Recalibrating those legacy bytes with older firmware does not make them newer than the retained `OTC1` record, so reinstalling this firmware would reload stale `OTC1` data. Back up EEPROM and invalidate both `OTC1` slots or recalibrate with the new firmware before returning to it.
 
+## Builds with the v2.3.1 CC7 changes
+
+The [updated benchmark](volume-response.md) compares eight configurations under the same synthetic gestures. These are the local Uno builds with Arduino CLI 1.6.0 and AVR Boards 1.8.8. The last column measures the longest interval from a sample edge through interrupt return in the **long** test with 364,999 edges per image.
+
+| Profile | Flash / static RAM (bytes) | Flash free (bytes) | Peak interval |
+| --- | ---: | ---: | ---: |
+| Instrument | 30,606 / 175 | 1,650 | 27.38 µs |
+| MIDI-only controller | 13,562 / 157 | 18,694 | 13.38 µs |
+| Audio + MIDI controller | 30,546 / 175 | 1,710 | 26.31 µs |
+| USB diagnostic at 115,200 | 13,562 / 157 | 18,694 | Outside this benchmark |
+| Variable-length controller | 13,620 / 157 | 18,636 | Outside this benchmark |
+
+The separate 32-phase expressive scheduler stress test serviced 1,114,684 samples with zero overlaps and one paired-rod deferral. The maximum scheduled burst was 12 bytes. A physical TX capture is still needed. [Controller tests on a V4](volume-response.md#physical-controller-results) cover CC7 and CC18, including recovery through OpenTheremin Bridge.
+
 ## Build and simulator results
+
+**Historical baseline.** The figures in this section predate the v2.3.1 volume changes. The shorter stimulus differs from the [updated tests](volume-response.md). Use the table above for current memory usage.
 
 The table uses Arduino CLI 1.5.1, Arduino AVR Boards 1.8.8, `arduino:avr:uno`, and AVR8js 0.21.1 running the compiled HEX. Each phase-sweep trace covers 125 ms with a generated 31,250 Hz sample clock, fixed knob inputs, a modeled calibration in EEPROM, synthetic beat-frequency changes and a short function-button press; state-transition scenarios run longer and schedule ADC changes explicitly. The harness supplies the PB0 input-capture timestamp because AVR8js does not model that board connection. The longest time includes interrupt-service delay from the external edge and execution through the ISR return.
 
@@ -73,7 +89,7 @@ The table uses Arduino CLI 1.5.1, Arduino AVR Boards 1.8.8, `arduino:avr:uno`, a
 | Controller USB-only, muted audio, 115200 | 13,306 / 154 | 202 cycles, 12.63 µs in the individual trace | Three-byte CC7 and CC18 |
 | Controller variable-length, muted audio, 31250 | 13,362 / 154 | 203 cycles, 12.69 µs in the pressure-toggle trace; 221 cycles in expressive stress | Standard variable-length MIDI over a standards-aware USB bridge and/or DIN |
 
-Every current transport/profile trace serviced all enabled sample edges, with exactly one LDAC pulse per interrupt. The muted build wrote one midpoint word to U6 during setup and no play-mode waveform words. The audio-enabled build wrote one U6 word per sample. Unmodified MrDham generated two LDAC pulses in 184 of 3,900 interrupts.
+Every transport/profile trace in that earlier run serviced all enabled sample edges, with exactly one LDAC pulse per interrupt. The muted build wrote one midpoint word to U6 during setup and no play-mode waveform words. The audio-enabled build wrote one U6 word per sample. Unmodified MrDham generated two LDAC pulses in 184 of 3,900 interrupts.
 
 We varied interrupt timing across 16 initial phases with the fresh two-CC configuration and repeated them with a saved expressive configuration. The muted and audio-enabled builds completed the phase sweeps with zero overlaps and every sample interrupt returned within 512 cycles. Keep the 4.512 ms MIDI cadence. A scope trace of D3, LDAC and TX on a physical unit is still needed to measure real hardware jitter.
 

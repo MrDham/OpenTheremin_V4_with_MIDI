@@ -215,7 +215,11 @@ static uint8_t new_midi_note =0;
 static uint8_t old_midi_note =0;
 
 static uint8_t new_midi_loop_cc_val =0;
-static uint8_t old_midi_loop_cc_val =0;
+static uint8_t old_midi_loop_cc_val = 0;
+// Keep the last transmitted CC7 separate from the raw velocity reference.
+static uint8_t sent_volume_cc = 0;
+static uint8_t pending_volume_cc = 0;
+static uint8_t pending_volume_visits = 0;
 static uint8_t midi_velocity = 0;
 
 static uint8_t loop_hand_pos = 0; 
@@ -644,12 +648,11 @@ AppMode Application::nextMode()
 void Application::loop()
 {
   int32_t pitch_v = 0, pitch_l = 0; // Last value of pitch  (for filtering)
-  int32_t vol_v = 0, vol_l = 0; // Last value of volume (for filtering and for tracking)
+  int32_t filteredVolumePeriod = 0;
 
   uint16_t volumePotValue = 0;
   uint16_t pitchPotValue = 0;
 
-  uint16_t tmpVolume;
   int16_t tmpPitch;
   uint16_t capturedPeriod;
 
@@ -827,11 +830,32 @@ mloop: // Main loop avoiding the GCC "optimization"
 
   }
 
+  updateVolume(volumePotValue, filteredVolumePeriod);
+
+  // The earliest update remains at tick 141 (4.512 ms). Count ticks during MIDI output
+  // towards the next update, including time spent waiting for UART buffer space.
+  const uint16_t elapsedMidiTicks = takeMidiTicksIfDue(OT_MIDI_SCHEDULER_TICKS);
+  if (elapsedMidiTicks != 0)
+  {
+    midi_application(elapsedMidiTicks);
+    // A serial burst can outlast a loop period. With CC7, consume a waiting
+    // capture before the ADC scans. Other loop mappings keep their cadence.
+    if (loop_midi_cc == 7) updateVolume(volumePotValue, filteredVolumePeriod);
+  }
+
+  goto mloop; // End of main loop
+}
+
+void Application::updateVolume(uint16_t volumePotValue, int32_t &filteredPeriod)
+{
+  uint16_t capturedPeriod;
+  int32_t vol_v;
+  uint16_t tmpVolume;
   if (takeCapture(vol, volumeValueAvailable, capturedPeriod))
   { // Repeated periods still advance the filter and apply knob or mute changes.
     vol_v = max(capturedPeriod, 5000U); // Averaging volume values
-    vol_v = vol_l + ((vol_v - vol_l) >> 2);
-    vol_l = vol_v;
+    vol_v = filteredPeriod + ((vol_v - filteredPeriod) >> 2);
+    filteredPeriod = vol_v;
 
     switch (_mode)
     {
@@ -891,16 +915,6 @@ mloop: // Main loop avoiding the GCC "optimization"
     }
 
   }
-
-  // The earliest update remains at tick 141 (4.512 ms). Count ticks during MIDI output
-  // towards the next update, including time spent waiting for UART buffer space.
-  const uint16_t elapsedMidiTicks = takeMidiTicksIfDue(OT_MIDI_SCHEDULER_TICKS);
-  if (elapsedMidiTicks != 0)
-  {
-    midi_application(elapsedMidiTicks);
-  }
-
-  goto mloop; // End of main loop
 }
 
 bool Application::captureCalibrationBases(
@@ -1312,13 +1326,41 @@ void Application::midi_panic(uint8_t channel)
   restartMidiWindow();
 }
 
+// Only CC7 uses this margin. Keep the audio, gate, pressure, note trigger
+// and velocity paths on the original hand position.
+static uint8_t volumeControllerValue(uint8_t value, int16_t level, bool startingNote)
+{
+  // A bin is 32 mapped counts wide. A 14-count margin on each side
+  // leaves the center of the next bin immediately reachable.
+  const int16_t margin = 14;
+  const int16_t distance = level - static_cast<int16_t>(sent_volume_cc) * 32;
+  if (refresh_midi_loop_cc || startingNote || sent_volume_cc == 0
+      || value == 0 || value == 127 || value == sent_volume_cc
+      || distance < -margin || distance >= 32 + margin)
+  {
+    pending_volume_visits = 0;
+    return value;
+  }
+
+  // A steady one-step reversal must eventually get through. Confirm it
+  // on the third matching observation, retrying if the UART budget is full.
+  if (value != pending_volume_cc) pending_volume_visits = 0;
+  pending_volume_cc = value;
+  if (pending_volume_visits >= 2) return value;
+  ++pending_volume_visits;
+  return sent_volume_cc;
+}
+
 void Application::midi_drain_continuous(
     uint8_t &remaining,
     uint8_t maximumSpend,
     bool allowPitchBend)
 {
   uint8_t spent = 0;
-  const uint8_t start = midi_controller_cursor;
+  // With no rod CC, a loop CC, pressure and bend need at most eight bytes.
+  // Send volume first only when every slot fits. Preserve rotation under load.
+  const uint8_t start = loop_midi_cc == 7 && rod_midi_cc >= 128 && maximumSpend >= 8
+      ? 0 : midi_controller_cursor;
 
   for (uint8_t offset = 0; offset < 4 && spent < maximumSpend; ++offset)
   {
@@ -1331,18 +1373,28 @@ void Application::midi_drain_continuous(
     switch (slot)
     {
       case 0: // Loop antenna CC.
-        if (refresh_midi_loop_cc || new_midi_loop_cc_val != old_midi_loop_cc_val)
+      {
+        uint8_t value = new_midi_loop_cc_val;
+        const bool volume = loop_midi_cc == 7;
+        if (volume)
+        {
+          const bool startingNote = _midistate == MIDI_SILENT && value > midi_volume_trigger;
+          value = volumeControllerValue(value, static_cast<int16_t>(vol_p), startingNote);
+        }
+        if (refresh_midi_loop_cc || value != (volume ? sent_volume_cc : old_midi_loop_cc_val))
         {
           sent = loop_midi_cc >= 128
               || midi_try_msg_send(slotRemaining, midi_channel, 0xB0,
-                  loop_midi_cc, new_midi_loop_cc_val);
-          if (sent)
-          {
-            old_midi_loop_cc_val = new_midi_loop_cc_val;
-            refresh_midi_loop_cc = false;
-          }
+                  loop_midi_cc, value);
+          if (!sent) break;
+          if (volume) sent_volume_cc = value;
+          pending_volume_visits = 0;
+          refresh_midi_loop_cc = false;
         }
+        // Keep velocity and trigger independent of the CC7 margin.
+        old_midi_loop_cc_val = new_midi_loop_cc_val;
         break;
+      }
 
       case 1: // Channel Pressure.
         if (refresh_midi_aftertouch

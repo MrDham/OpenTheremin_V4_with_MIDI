@@ -25,6 +25,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const avr = require('avr8js');
+const volumeTest = require('./volume-response.cjs');
 
 const cpuHz = 16000000;
 const cyclesPerMs = cpuHz / 1000;
@@ -50,6 +51,9 @@ const schedulerWindowCycles = midiSchedulerTicks * samplePeriod;
 const stressDurationMs = 1120;
 
 const scenarios = Object.freeze({
+  volume: Object.freeze({
+    durationMs: volumeTest.muteMs + 50, mute: true, muteMs: volumeTest.muteMs, events: [],
+  }),
   baseline: Object.freeze({durationMs: 126, mute: true, events: []}),
   audio: Object.freeze({
     durationMs: 960,
@@ -824,6 +828,8 @@ function run(flash, nominalBaud, phase, profile, threeByteOnly, audioMuted,
   const serial = new avr.AVRUSART(cpu, avr.usart0Config, cpuHz);
   const adc = new avr.AVRADC(cpu, avr.adcConfig);
   adc.channelValues.fill(adcVoltage(512));
+  const volumeRun = scenarioName === 'volume';
+  if (volumeRun) adc.channelValues[7] = adcVoltage(64);
 
   // Calibration and controller settings use independent EEPROM records. Most
   // controller tests boot from a valid 700 Hz record; the explicit legacy
@@ -983,6 +989,7 @@ function run(flash, nominalBaud, phase, profile, threeByteOnly, audioMuted,
   const stressPlan = scenario.stress ? makeStressPlan(phase) : null;
   let pitchHalfPeriod = stressPlan ? stressPlan.approach.pitchHalfPeriod : 0;
   let volumeHalfPeriod = stressPlan ? stressPlan.approach.volumeHalfPeriod : 0;
+  const periodEvents = volumeRun ? volumeTest.makeVolumePlan(cyclesPerMs) : stressPlan?.periodEvents;
   let periodEventIndex = 0;
   // A real legacy migration transaction takes roughly 75 ms on the AVR
   // EEPROM. Keep the performance stimulus relative to completed startup so
@@ -1018,9 +1025,9 @@ function run(flash, nominalBaud, phase, profile, threeByteOnly, audioMuted,
       const event = stimulusEvents[stimulusIndex++];
       adc.channelValues[event.channel] = adcVoltage(event.raw);
     }
-    while (stressPlan && periodEventIndex < stressPlan.periodEvents.length
-        && cpu.cycles >= stressPlan.periodEvents[periodEventIndex].cycle) {
-      const event = stressPlan.periodEvents[periodEventIndex++];
+    while (periodEvents && periodEventIndex < periodEvents.length
+        && cpu.cycles >= periodEvents[periodEventIndex].cycle) {
+      const event = periodEvents[periodEventIndex++];
       pitchHalfPeriod = event.pitchHalfPeriod;
       volumeHalfPeriod = event.volumeHalfPeriod;
     }
@@ -1043,7 +1050,7 @@ function run(flash, nominalBaud, phase, profile, threeByteOnly, audioMuted,
       }
       // Step from 20,800 to 19,164 Timer1 cycles and settle near A4 at center trim.
       nextPitch += audioTest ? (cpu.cycles < 100 * cyclesPerMs ? 10400 : 9582)
-        : stressPlan ? pitchHalfPeriod
+        : periodEvents ? pitchHalfPeriod
         : (cpu.cycles < 40 * cyclesPerMs ? 9000 : 6800);
     }
     // Finish the final pulse, then hold PD2 low before Mute.
@@ -1052,7 +1059,7 @@ function run(flash, nominalBaud, phase, profile, threeByteOnly, audioMuted,
       portD.setPin(2, volume);
       nextVolume += audioTest
         ? (cpu.cycles < 165 * cyclesPerMs ? 6000 : cpu.cycles < 220 * cyclesPerMs ? 8400 : 11300)
-        : stressPlan ? volumeHalfPeriod
+        : periodEvents ? volumeHalfPeriod
         : (cpu.cycles < 40 * cyclesPerMs ? 7500 : 9800);
     }
     const press = stressPlan
@@ -1332,6 +1339,9 @@ function run(flash, nominalBaud, phase, profile, threeByteOnly, audioMuted,
     enabledEdges, completedSamples,
     minVectorToReturn, maxVectorToReturn, maxEdgeToVector, maxEdgeToReturn, overlaps,
     stressMetrics,
+    volumeMetrics: volumeRun
+      ? volumeTest.analyzeVolume(messages, cyclesPerMs, settings === instrumentSettings, audioMuted)
+      : undefined,
     phaseSignature: stressPlan ? stressPlan.phaseSignature : undefined,
   };
 }
@@ -1358,6 +1368,7 @@ const calibrationProfileNames = new Map([
 ]);
 const scenarioNames = new Map([
   ['--audio-play', 'audio'],
+  ['--volume-response', 'volume'],
   ['--channel-change', 'channelChange'],
   ['--loop-reassign', 'loopReassign'],
   ['--rod-reassign', 'rodReassign'],
@@ -1388,15 +1399,15 @@ assert(path && [31250, 57600, 115200].includes(nominalBaud)
     + '--cal-bad-semantic|--cal-torn|--cal-dual|--cal-wrap|--cal-tie|--cal-legacy|'
     + '--cal-invalid-legacy] '
     + '[--channel-change|--loop-reassign|--rod-reassign|--aftertouch-toggle] '
-    + '[--variable-length] [--audio-enabled] [--audio-play] [--sweep] '
+    + '[--variable-length] [--audio-enabled] [--audio-play|--volume-response] [--sweep] '
     + '[--stress-default|--stress-expressive]');
 const flash = loadUnoFlash(path);
 const compiledDefaults = options.has('--instrument') ? instrumentSettings : controllerSettings;
 const threeByteOnly = !options.has('--instrument') && !options.has('--variable-length');
 const audioMuted = !options.has('--instrument') && !options.has('--audio-enabled');
 const scenarioName = scenarioOptions.length ? scenarioNames.get(scenarioOptions[0]) : 'baseline';
-assert(!options.has('--instrument') || (!stressOptions.length && ['baseline', 'audio'].includes(scenarioName)),
-  'Use the instrument with the baseline, phase sweep or audio playback scenario');
+assert(!options.has('--instrument') || (!stressOptions.length && ['baseline', 'audio', 'volume'].includes(scenarioName)),
+  'Use the instrument with the baseline, phase sweep, volume or audio playback scenario');
 const calibrationProfile = calibrationProfileOptions.length
   ? calibrationProfileNames.get(calibrationProfileOptions[0]) : 'valid-default';
 
@@ -1408,7 +1419,14 @@ function assertTiming(trace) {
       + trace.profile + ' phase ' + trace.phase + ' took ' + trace.maxEdgeToReturn + ' cycles');
 }
 
-if (stressOptions.length) {
+if (scenarioName === 'volume') {
+  assert(nominalBaud === 31250 && !profileOptions.length && !calibrationProfileOptions.length
+    && !options.has('--sweep'), 'The volume test uses fresh settings and its own phases at 31,250 baud');
+  const traces = Array.from({length: 4}, (_, phase) =>
+    run(flash, nominalBaud, phase, 'fresh', threeByteOnly, audioMuted, 'volume'));
+  traces.forEach(assertTiming);
+  volumeTest.checkVolumeRuns(traces, audioMuted);
+} else if (stressOptions.length) {
   const expressive = options.has('--stress-expressive');
   assert.equal(nominalBaud, 31250, 'Scheduler stress is defined at DIN MIDI baud');
   assert(audioMuted || !expressive, 'Expressive stress requires the native DIN build');

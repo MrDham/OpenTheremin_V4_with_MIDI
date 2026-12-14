@@ -152,6 +152,10 @@ verify('instrument', 31250, ['--instrument', '--corrupt'],
 verify('instrument', 31250, ['--instrument', '--both-invalid'],
   'instrument: two invalid records fall back to instrument defaults');
 
+verify('controller', 31250, ['--volume-response'], 'controller: volume steps and steady holds');
+verify('audio', 31250, ['--volume-response', '--audio-enabled'], 'audio: volume steps and steady holds');
+verify('instrument', 31250, ['--volume-response', '--instrument'], 'instrument: volume and quiet attacks');
+
 const controllerCases = Object.freeze([
   Object.freeze({label: 'fresh defaults', options: []}),
   Object.freeze({label: 'valid saved settings', options: ['--saved']}),

@@ -241,13 +241,21 @@ static uint8_t registerValue = 2;
 static uint8_t midi_channel = 1;
 static uint8_t old_midi_channel = 1;
 static uint8_t midi_bend_range = 48;
-// Two independent three-byte CCs until a saved MIDI configuration is loaded.
+// Factory MIDI settings apply only if neither EEPROM slot is valid.
+static uint8_t loop_midi_cc = 7;
+#if OT_CONTROLLER_PROFILE
 static uint8_t midi_volume_trigger = 127;
 static uint8_t flag_aftertouch_on = 0;
 static uint8_t flag_legato_on = 0;
 static uint8_t flag_pitch_bend_on = 0;
-static uint8_t loop_midi_cc = 7;
 static uint8_t rod_midi_cc = 18;
+#else
+static uint8_t midi_volume_trigger = 0;
+static uint8_t flag_aftertouch_on = 1;
+static uint8_t flag_legato_on = 1;
+static uint8_t flag_pitch_bend_on = 1;
+static uint8_t rod_midi_cc = 255;
+#endif
 static uint8_t rod_midi_cc_lo = 255; 
 static uint32_t rod_cc_scale = 128;
 

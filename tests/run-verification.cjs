@@ -38,11 +38,14 @@ for (let index = 2; index < process.argv.length; index++) {
   }
 }
 
+const controllerFlag = '-DOT_CONTROLLER_PROFILE=1';
+const controllerProfile = Object.freeze({name: 'controller', flags: [controllerFlag]});
 const buildProfiles = Object.freeze([
-  Object.freeze({name: 'default', flags: []}),
-  Object.freeze({name: 'audio', flags: ['-DOT_MUTE_AUDIO=0']}),
-  Object.freeze({name: 'usb115', flags: ['-DOT_MIDI_BAUD=115200UL']}),
-  Object.freeze({name: 'native-din', flags: ['-DOT_MIDI_THREE_BYTE_ONLY=0']}),
+  Object.freeze({name: 'instrument', flags: []}),
+  controllerProfile,
+  Object.freeze({name: 'audio', flags: [controllerFlag, '-DOT_MUTE_AUDIO=0']}),
+  Object.freeze({name: 'usb115', flags: [controllerFlag, '-DOT_MIDI_BAUD=115200UL']}),
+  Object.freeze({name: 'native-din', flags: [controllerFlag, '-DOT_MIDI_THREE_BYTE_ONLY=0']}),
 ]);
 
 function displayArgument(argument) {
@@ -133,12 +136,23 @@ assert(fs.existsSync(calibrationLogicHexPath()),
   'Missing prebuilt calibration logic test HEX: ' + calibrationLogicHexPath());
 runCommand(process.execPath, [calibrationLogicHarnessPath, calibrationLogicHexPath()],
   'calibration logic: deterministic AVR tests');
-runCommand(process.execPath, [calibrationStoreHarnessPath, hexPathFor(buildProfiles[0])],
+runCommand(process.execPath, [calibrationStoreHarnessPath, hexPathFor(controllerProfile)],
   'calibration store: interrupted-write and retry tests');
-runCommand(process.execPath, [calibrationTimeoutHarnessPath, hexPathFor(buildProfiles[0])],
+runCommand(process.execPath, [calibrationTimeoutHarnessPath, hexPathFor(controllerProfile)],
   'calibration: missing reference-clock timeout and rollback');
 
-const defaultCases = Object.freeze([
+verify('instrument', 31250, ['--instrument', '--sweep'],
+  'instrument: fresh and saved synth settings across 16 phases');
+verify('instrument', 31250, ['--instrument', '--audio-play'],
+  'instrument: register changes, pitch bend, timbres and mute');
+verify('instrument', 31250, ['--instrument', '--saved-controller'],
+  'instrument: saved CC-only settings override note defaults');
+verify('instrument', 31250, ['--instrument', '--corrupt'],
+  'instrument: CRC-corrupt settings fall back to instrument defaults');
+verify('instrument', 31250, ['--instrument', '--both-invalid'],
+  'instrument: two invalid records fall back to instrument defaults');
+
+const controllerCases = Object.freeze([
   Object.freeze({label: 'fresh defaults', options: []}),
   Object.freeze({label: 'valid saved settings', options: ['--saved']}),
   Object.freeze({label: 'CRC-corrupt settings', options: ['--corrupt']}),
@@ -173,8 +187,8 @@ const defaultCases = Object.freeze([
   Object.freeze({label: 'stationary paired rod CC reassignment', options: ['--rod-reassign']}),
 ]);
 
-for (const testCase of defaultCases) {
-  verify('default', 31250, testCase.options, 'default: ' + testCase.label);
+for (const testCase of controllerCases) {
+  verify('controller', 31250, testCase.options, 'controller: ' + testCase.label);
 }
 verify('audio', 31250, ['--audio-enabled', '--sweep'],
   'audio enabled: strict scheduler phase sweep');
@@ -190,8 +204,8 @@ verify('native-din', 31250, ['--saved', '--variable-length'],
   'native DIN: variable-length channel pressure');
 verify('native-din', 31250, ['--variable-length', '--aftertouch-toggle'],
   'native DIN: stationary Channel Pressure enable and release');
-verify('default', 31250, ['--stress-default'],
-  'default: one-second scheduler stress');
+verify('controller', 31250, ['--stress-default'],
+  'controller: one-second scheduler stress');
 verify('native-din', 31250,
   ['--saved', '--variable-length', '--stress-expressive'],
   'native DIN: 32-phase expressive scheduler stress');

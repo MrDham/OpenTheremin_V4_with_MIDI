@@ -3,7 +3,17 @@
 #ifndef _BUILD_H
 #define _BUILD_H
 
-// The fork defaults to one shared stream for USB serial and physical MIDI DIN.
+// Keep the V4 instrument as the default. Set to 1 to start with muted
+// audio and two continuous controllers (CC7 and CC18). Valid saved MIDI
+// settings take priority in either build. Audio and framing remain build flags.
+#ifndef OT_CONTROLLER_PROFILE
+#define OT_CONTROLLER_PROFILE 0
+#endif
+#if OT_CONTROLLER_PROFILE != 0 && OT_CONTROLLER_PROFILE != 1
+#error "OT_CONTROLLER_PROFILE must be 0 or 1."
+#endif
+
+// USB serial and physical MIDI DIN share one stream.
 // USB-only builds may select 115200 or 57600 instead.
 // Arduino CLI can override this with compiler.cpp.extra_flags=-DOT_MIDI_BAUD=31250.
 #ifndef OT_MIDI_BAUD
@@ -36,10 +46,10 @@
 
 // Legacy fixed-three-byte serial bridges cannot frame the two-byte MIDI
 // channel-pressure message. The Rust OpenTheremin Bridge and standard DIN MIDI
-// handle variable message lengths correctly. Keep 1 for the conservative first
-// controller release; set 0 only with a standards-aware receiver/bridge.
+// handle variable message lengths correctly. Allow pressure by default for
+// instruments. Set to 1 for bridges that require fixed three-byte messages.
 #ifndef OT_MIDI_THREE_BYTE_ONLY
-#define OT_MIDI_THREE_BYTE_ONLY 1
+#define OT_MIDI_THREE_BYTE_ONLY OT_CONTROLLER_PROFILE
 #endif
 #if OT_MIDI_THREE_BYTE_ONLY != 0 && OT_MIDI_THREE_BYTE_ONLY != 1
 #error "OT_MIDI_THREE_BYTE_ONLY must be 0 or 1."
@@ -48,7 +58,7 @@
 // Controller-only builds hold the audio DAC at its silent midpoint and remove
 // wavetable generation from the sample interrupt. Set to 0 for normal audio.
 #ifndef OT_MUTE_AUDIO
-#define OT_MUTE_AUDIO 1
+#define OT_MUTE_AUDIO OT_CONTROLLER_PROFILE
 #endif
 #if OT_MUTE_AUDIO != 0 && OT_MUTE_AUDIO != 1
 #error "OT_MUTE_AUDIO must be 0 or 1."

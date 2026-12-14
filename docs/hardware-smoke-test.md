@@ -1,6 +1,6 @@
 # OpenTheremin V4 physical smoke-test worksheet
 
-Complete this worksheet on an OpenTheremin V4 before merging the controller candidate or publishing a release image. Keep the raw MIDI-OX capture, build manifest and any scope screenshots with the result.
+Use this worksheet for the **opt-in controller** (`OT_CONTROLLER_PROFILE=1`). All defaults below refer to that build. For the standard instrument, start with the [audio guide](audio.md) and verify channel 2 notes, CC7, bend and pressure against the [instrument settings](../README.md#default-startup-configuration). Keep the MIDI capture, build manifest and any scope screenshots with the result.
 
 ## Test record
 
@@ -36,11 +36,12 @@ Complete this worksheet on an OpenTheremin V4 before merging the controller cand
 
 Do not infer that a silent DIN port is a firmware failure until the TX pin has been observed. The USB and physical paths share firmware bytes but have different electrical and host-side failure modes.
 
-## A. Flash and identify the default image
+## A. Flash and identify the controller image
 
 Build or select the shared bridge-safe controller profile:
 
 ```text
+OT_CONTROLLER_PROFILE=1
 OT_MIDI_BAUD=31250
 OT_MIDI_THREE_BYTE_ONLY=1
 OT_MUTE_AUDIO=1

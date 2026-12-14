@@ -1,6 +1,6 @@
-# Controller verification matrix
+# Instrument and controller verification matrix
 
-This document defines what each build is for, what the automated AVR8js harness can establish, and what still requires an OpenTheremin V4. [Product PR #1](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/pull/1) merged on 11 December 2026; the combined issues #2–#5 follow-up remains draft and this matrix is not a substitute for a physical release test.
+The AVR8js tests run compiled Uno firmware. Use the [listening guide](audio.md) and [controller worksheet](hardware-smoke-test.md) for physical checks.
 
 ## Supported build profiles
 
@@ -8,12 +8,13 @@ All profiles target `arduino:avr:uno` on the 16 MHz ATmega328P. Definitions not 
 
 | Profile | Build definitions | Intended transport | Expected consequence |
 |---|---|---|---|
-| Shared bridge-safe controller | `OT_MIDI_BAUD=31250`, `OT_MIDI_THREE_BYTE_ONLY=1`, `OT_MUTE_AUDIO=1` | CH340 USB serial and physical MIDI OUT in parallel | Release candidate and normal controller profile. Every emitted message is three bytes, so Channel Pressure is suppressed. |
-| Standards-aware expressive | `OT_MIDI_BAUD=31250`, `OT_MIDI_THREE_BYTE_ONLY=0`, `OT_MUTE_AUDIO=1` | Physical MIDI OUT and/or CH340 USB serial through OpenTheremin Bridge | Restores two-byte Channel Pressure. Do not feed this mixed-length stream to a legacy bridge that blindly groups bytes in threes. |
-| USB 115 diagnostic | `OT_MIDI_BAUD=115200`, `OT_MIDI_THREE_BYTE_ONLY=1`, `OT_MUTE_AUDIO=1` | CH340 USB serial to a bridge configured for 115200 | Lower serial wire time for USB-only comparison. The physical output is not valid DIN MIDI at this baud. |
-| Audio-enabled regression | `OT_MIDI_BAUD=31250`, `OT_MIDI_THREE_BYTE_ONLY=1`, `OT_MUTE_AUDIO=0` | Shared USB serial / physical MIDI, plus theremin audio | Confirms that restoring the wavetable path still fits the sample window. It is not the controller-product default. |
+| Instrument (default) | No overrides | 31,250 baud, onboard audio and standard MIDI | Channel 2 notes, legato, pitch bend, pressure and loop CC7 with fresh settings. |
+| Shared bridge-safe controller | `OT_CONTROLLER_PROFILE=1`, `OT_MIDI_BAUD=31250`, `OT_MIDI_THREE_BYTE_ONLY=1`, `OT_MUTE_AUDIO=1` | CH340 USB serial and physical MIDI OUT in parallel | Muted controller profile. Every emitted message is three bytes, so Channel Pressure is suppressed. |
+| Standards-aware expressive | `OT_CONTROLLER_PROFILE=1`, `OT_MIDI_BAUD=31250`, `OT_MIDI_THREE_BYTE_ONLY=0`, `OT_MUTE_AUDIO=1` | Physical MIDI OUT and/or CH340 USB serial through OpenTheremin Bridge | Restores two-byte Channel Pressure. Do not feed this mixed-length stream to a legacy bridge that blindly groups bytes in threes. |
+| USB 115 diagnostic | `OT_CONTROLLER_PROFILE=1`, `OT_MIDI_BAUD=115200`, `OT_MIDI_THREE_BYTE_ONLY=1`, `OT_MUTE_AUDIO=1` | CH340 USB serial to a bridge configured for 115200 | Lower serial wire time for USB-only comparison. The physical output is not valid DIN MIDI at this baud. |
+| Audio-enabled regression | `OT_CONTROLLER_PROFILE=1`, `OT_MIDI_BAUD=31250`, `OT_MIDI_THREE_BYTE_ONLY=1`, `OT_MUTE_AUDIO=0` | Shared USB serial / physical MIDI, plus theremin audio | Confirms that restoring the wavetable path still fits the sample window. It is not the controller-product default. |
 
-The firmware has one UART transmit signal. USB serial and the soldered MIDI circuit are electrical listeners on that same signal; they are not independently clocked ports. The default 31,250-baud image is therefore the only profile intended to serve both at once. A host bridge must use the same baud as the firmware. OpenTheremin Bridge supports both conservative three-byte-only and standard variable-length profiles.
+The firmware has one UART transmit signal. USB serial and the soldered MIDI circuit are electrical listeners on that same signal; they are not independently clocked ports. Only the 31,250-baud profiles can serve both at once. A host bridge must use the same baud as the firmware. OpenTheremin Bridge supports both conservative three-byte-only and standard variable-length profiles.
 
 ## Timing and interrupt architecture
 
@@ -32,7 +33,7 @@ MIDI serial uses 8N1 framing, or ten wire bits per byte.
 | Burst | 31,250-baud wire time | Approximate foreground wait from an idle UART | Portion of one 4.512 ms scheduler interval |
 |---|---:|---:|---:|
 | One three-byte message | 0.96 ms | 0.32 ms | 21% |
-| Default loop CC plus rod CC, six bytes | 1.92 ms | 1.28 ms | 43% |
+| Controller loop CC plus rod CC, six bytes | 1.92 ms | 1.28 ms | 43% |
 | Panic or legato transaction, nine bytes | 2.88 ms | 2.24 ms | 64% |
 | Twelve-byte expressive burst | 3.84 ms | 3.20 ms | 85% |
 
@@ -57,18 +58,19 @@ npm --prefix tests ci
 npm --prefix tests test
 ```
 
-The verified CI combination is Node.js 20.19, Arduino CLI 1.5.1 and Arduino AVR Boards 1.8.8. The runner builds all four profiles plus the deterministic calibration-logic sketch under `tests/.build/`. Set the `ARDUINO_CLI` environment variable to the full executable path when `arduino-cli` is not on `PATH`. To validate already-built images, run `npm --prefix tests run test:prebuilt -- --build-root <directory>` with profile subdirectories named `default`, `audio`, `usb115` and `native-din`, plus `calibration-logic`.
+The verified CI combination is Node.js 20.19, Arduino CLI 1.5.1 and Arduino AVR Boards 1.8.8. The runner builds all five profiles plus the deterministic calibration-logic sketch under `tests/.build/`. Set the `ARDUINO_CLI` environment variable to the full executable path when `arduino-cli` is not on `PATH`. To validate already-built images, run `npm --prefix tests run test:prebuilt -- --build-root <directory>` with profile subdirectories named `instrument`, `controller`, `audio`, `usb115` and `native-din`, plus `calibration-logic`.
 
-Actual automated execution is:
+CI stages the three 31,250-baud images `instrument` (original musical defaults), `audio-midi` (CC controller with audio) and `midi-only` (muted CC controller) alongside `SHA256SUMS`. The USB diagnostic, variable-length controller and calibration test sketch remain test inputs.
 
 | Profile / harness | Cases run by `tests/run-verification.cjs` |
 |---|---|
+| Instrument, 31,250 | Fresh and saved 16-phase sweeps, nonzero Channel Pressure, CC7 without rod CC, notes and mute, ±48-semitone bend tracking, register and timbre changes, invalid-slot fallback and saved CC-only override. Boot and playback must leave both settings slots unchanged. |
 | Shared 31,250, muted, three-byte | Full boot-record selection and rejection suite for controller settings and calibration; legacy erasure/migration; channel-change selector boundary; stationary loop/rod reassignment; 16 fresh plus 16 saved interrupt phases; and a greater-than-one-second default scheduler stress. |
 | Variable-length 31,250 | Saved expressive baseline, stationary Channel Pressure enable/release, and 32 unique greater-than-one-second expressive stress phases covering atomic rod pairs, lifecycle ordering, deliberate coalescing, controller age, scheduler slip and the paired-rod legato-deferral path. |
 | USB-only 115,200 | Fresh-default baseline, three-byte framing, UART configuration, mute and interrupt timing. |
 | Audio-enabled 31,250 | 16 fresh plus 16 saved interrupt phases, one U6 write per sample and shared-LDAC checks. The [audio profile](audio.md) also exercises the default MIDI stress pattern, three register settings, eight distinct spectra, approximate quarter gain at half loop level, silence with missing loop edges, and calibration timeout with exclusive SPI access. |
 | Calibration logic sketch | 36 deterministic assertions for nine-sample endpoint medians and successful, invalid, flat, unbracketed, non-monotonic and exhausted bounded-solver paths. |
-| Default-image fault/timeout harnesses | Interrupted legacy-calibration migration with next-boot retry; short Mute panic while PD3 is absent; 2.080-second long hold and bounded missing-reference timeout; EEPROM/DAC rollback, Timer2 restoration and both-off failure latch. |
+| Controller fault/timeout harnesses | Interrupted legacy-calibration migration with next-boot retry; short Mute panic while PD3 is absent; 2.080-second long hold and bounded missing-reference timeout; EEPROM/DAC rollback, Timer2 restoration and both-off failure latch. |
 
 This is not a claim that every scenario is executed on every profile. The release checklist defines which targeted emulator and physical checks are required for each image that is actually published.
 
@@ -76,7 +78,7 @@ Use the command documented in [the firmware review](firmware-review.md#build-and
 
 ## EEPROM coverage and residual limits
 
-Controller settings use two 25-byte v2 records at EEPROM addresses 32 and 64. Validation covers magic, version, payload length, sequence selection, semantic ranges and CRC-16/CCITT. A save invalidates the target, writes its body, commits magic last and verifies the readback. A torn or corrupt new generation should fall back to the previous valid slot; if neither slot is valid, the complete controller default set is used. Legacy MIDI settings at 12–31 are erased instead of migrated.
+Controller settings use two 25-byte v2 records at EEPROM addresses 32 and 64. Validation covers magic, version, payload length, sequence selection, semantic ranges and CRC-16/CCITT. A save invalidates the target, writes its body, commits magic last and verifies the readback. A torn or corrupt new generation should fall back to the previous valid slot; if neither slot is valid, the compiled profile’s defaults apply. Legacy MIDI settings at 12–31 are erased instead of migrated.
 
 The boot-state matrix covers corrupt and torn controller-settings records, but it does not inject a failed EEPROM cell write during `save_parameters()` or automatically observe the red-only `CAL_UI_SETTINGS_SAVE_FAILED` indication. That path is source-reviewed and remains a physical/residual release gate; do not report it as fault-injection coverage.
 

@@ -1,76 +1,54 @@
-# OpenTheremin V4 MIDI controller firmware
+# OpenTheremin V4 with MIDI
 
-[![Firmware verification](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/actions/workflows/firmware-verification.yml/badge.svg?branch=main)](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/actions/workflows/firmware-verification.yml)
-[![Firmware release](https://img.shields.io/github/v/release/fantuznet/OpenTheremin_V4_with_MIDI?label=firmware)](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/releases/latest)
-[![Arduino Uno](https://img.shields.io/badge/Arduino-Uno-00878F?logo=arduino&logoColor=white)](#installation)
-[![OpenTheremin Bridge](https://img.shields.io/github/v/release/fantuz/OpenTheremin-Bridge?label=OpenTheremin%20Bridge)](https://github.com/fantuz/OpenTheremin-Bridge/releases/latest)
-[![License GPLv3](https://img.shields.io/badge/license-GPLv3-blue)](LICENSE)
+Play the V4 through its **Audio jack** or use it with a MIDI synthesizer. The standard Arduino build keeps the V2.1 instrument settings, including notes, legato, pitch bend and monophonic aftertouch. A second build option turns the antennas into two independent MIDI controls. Both use the original [eight-position menu](#settings) and [calibration and save gesture](#calibration-and-configuration-saving).
 
-Use an OpenTheremin V4 as a hands-free MIDI controller for rekordbox or another MIDI app. The Arduino firmware reads the two antennas and sends MIDI over the instrument's USB serial connection at **31,250 baud**. The default controller profile mutes the built-in audio and maps both antennas to MIDI Control Change messages.
-
-[OpenTheremin Bridge](https://github.com/fantuz/OpenTheremin-Bridge) is the companion desktop app and CLI. It reads this firmware's USB serial stream and forwards the MIDI messages to an output your music software can use.
-
-## Downloads and compatibility
-
-| Component | Availability |
-| --- | --- |
-| Arduino firmware | [Stable v2.2.0 release](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/releases/tag/v2.2.0) · [Source ZIP](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/archive/refs/tags/v2.2.0.zip) · [Sketch-only HEX](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/releases/download/v2.2.0/OpenThereminV4-controller-31250-bridge3-muted-v2.2.0.hex) · [SHA-256 checksums](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/releases/download/v2.2.0/SHA256SUMS) |
-| Desktop Bridge | [Latest stable installers and portable downloads](https://github.com/fantuz/OpenTheremin-Bridge/releases/latest) for Windows x64, macOS Apple Silicon, and Linux x86-64. Use [Bridge v0.2.1](https://github.com/fantuz/OpenTheremin-Bridge/releases/tag/v0.2.1) with this release. Windows hardware test evidence for earlier Bridge builds is listed below. |
-
-The firmware builds on [MrDham V2.1](https://github.com/MrDham/OpenTheremin_V4_with_MIDI/releases/tag/V2.1), a fork of [GaudiLabs/OpenThereminV4](https://github.com/GaudiLabs/OpenThereminV4). [fantuz/OpenThereminV4](https://github.com/fantuz/OpenThereminV4) tracks the GaudiLabs reference line for hardware and firmware comparisons. This controller fork keeps the original eight-position [settings menu](#settings) and [calibration and save gestures](#calibration-and-configuration-saving).
-
-## Controller defaults
-
-These settings apply when there is no valid saved v2 settings record.
-
-| Setting | Default |
-|---|---|
-| Register / timbre | Center register / first wavetable |
-| MIDI channel | Channel 2 (status low nibble `1`) |
-| Note lifecycle | Aftertouch off, legato off, pitch bend off |
-| Pitch-bend range | 48 semitones, stored but inactive while pitch bend is off |
-| Trigger / velocity | 127, which disables Note On and Pitch Bend output |
-| Loop antenna | CC7, one 7-bit value when it changes |
-| Rod antenna | CC18, one 7-bit value when it changes; range follows pitch, tuning and register |
-| Audio | Muted controller build |
-
-The corresponding build defaults are `OT_MIDI_BAUD=31250`, `OT_MIDI_THREE_BYTE_ONLY=1`, `OT_MUTE_AUDIO=1`, `OT_MIDI_SCHEDULER_TICKS=141` and `OT_MIDI_WINDOW_BYTES=12`. Legacy V2 MIDI settings are deliberately erased on first boot. The old antenna-calibration bytes at 0–11 are never erased: a semantically valid legacy calibration is used immediately and migrated transactionally into the new dual-slot calibration store. A valid controller-settings v2 record overrides the runtime table, so a previously saved setup can produce different messages.
-
-The onboard CH340 carries the MCU's 31,250-baud UART stream over USB serial. OpenTheremin Bridge forwards that stream to a MIDI destination. The three-byte compatibility profile also works with converters that read fixed groups of three bytes. The same UART can feed an add-on MIDI OUT circuit, which still needs physical verification. [DIN test tracker](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/issues/6)
-
-MIDI output is bounded to 12 complete bytes per nominal 4.512 ms scheduler visit. Note Off and panic traffic has priority and is never coalesced. Every emitted note-start or legato bundle is indivisible and preserves its bend/note order; when paired-rod fairness defers a not-yet-emitted legato target for one visit, a newer target may replace that unsent target. Loop CC, rod CC, pitch bend and optional Channel Pressure use four round-robin latest-value slots. If a complete controller message does not fit, it waits, and a newer continuous value may replace the pending one. A six-byte 14-bit rod pair is never split. There is no raw-byte FIFO to overflow, truncate or interleave messages.
-
-`OT_MUTE_AUDIO=1` is also the default. The audio DAC is held at its silent midpoint and wavetable generation is removed from the sample interrupt. Antenna sensing, MIDI, CV, gate, calibration and shared LDAC timing remain active. Audio prompts are skipped entirely in this profile rather than reproduced as silent delays. Set it to 0 in `build.h` to restore normal theremin audio and audible calibration prompts.
-
-## Verification
-
-- **Firmware on hardware.** The default build passed calibration, controller-settings save, EEPROM retention after a power cycle, and USB MIDI output on a V4. [Firmware bench results](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/pull/11#issuecomment-7625333760)
-- **Windows MIDI forwarding.** The tagged Bridge v0.1.0 CLI passed a physical loopMIDI capture. The v0.2.0 RC2 GUI passed live MIDI-OX testing with Monitor set to Decoded, Hex, and Off. The released v0.2.0 Windows installer passed install, launch, and uninstall without the Visual C++ Redistributable. [CLI capture](https://github.com/fantuz/OpenTheremin-Bridge/issues/11#issuecomment-7638112330) · [GUI hardware result](https://github.com/fantuz/OpenTheremin-Bridge/pull/16#issuecomment-7656151258) · [v0.2.0 release notes](https://github.com/fantuz/OpenTheremin-Bridge/releases/tag/v0.2.0)
-- **Open hardware checks.** AVR simulation verified the 12-byte scheduler ceiling. The [MCU TX logic-analyzer trace](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/issues/12), [physical DIN output](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/issues/6), and [live Bridge forwarding on macOS and Linux](https://github.com/fantuz/OpenTheremin-Bridge/issues/13) remain open.
-
-See the [verification matrix](docs/verification.md), [firmware timing comparison](docs/firmware-review.md), [hardware smoke-test worksheet](docs/hardware-smoke-test.md), and [Bridge firmware compatibility guide](https://github.com/fantuz/OpenTheremin-Bridge/blob/v0.2.0/docs/firmware-compatibility.md) for test scope and build details.
+[Playing and listening guide](docs/audio.md) · [USB MIDI with OpenTheremin Bridge](#usb-midi-with-opentheremin-bridge) · [Hardware files](Electronics) · [AVR tests](docs/verification.md)
 
 ## Installation
 
-1. Download and extract the [v2.2.0 firmware source ZIP](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/archive/refs/tags/v2.2.0.zip). Keep the whole `Open_Theremin_V4` folder together.
-2. Open [`Software/Open_Theremin_V4/Open_Theremin_V4.ino`](Software/Open_Theremin_V4/Open_Theremin_V4.ino) in Arduino IDE. Install **Arduino AVR Boards** in Boards Manager if needed. Firmware CI uses AVR Boards 1.8.8. Select **Tools → Board → Arduino AVR Boards → Arduino Uno** for the V4's 16 MHz ATmega328P. [Arduino IDE upload guide](https://support.arduino.cc/hc/en-us/articles/4733418441116-Upload-a-sketch-in-Arduino-IDE)
-3. Connect the Theremin's side USB port. Temporarily disconnect the rear ribbon cable on the Eurorack version. Select the instrument's port under **Tools → Port**. Close the Bridge and any serial monitor before uploading.
-4. Leave [`build.h`](Software/Open_Theremin_V4/build.h) at its defaults for USB serial through the Bridge. Click **Verify**, then **Upload**. The firmware uses 31,250 baud, three-byte MIDI compatibility, and muted audio.
+**Before upgrading from V2.1, record your MIDI settings and back up EEPROM.** On first boot the new settings store clears the old raw MIDI values at bytes 12–31. Valid legacy antenna calibration at bytes 0–11 is preserved and migrated separately. See [calibration and configuration saving](#calibration-and-configuration-saving) for details, including downgrades.
 
-## First test on Windows
+1. Download this repository and keep the entire sketch folder together. Open [Open_Theremin_V4.ino](Software/Open_Theremin_V4/Open_Theremin_V4.ino) in Arduino IDE. Install Arduino AVR Boards and select **Arduino Uno** for the V4's 16 MHz ATmega328P.
+2. For a playable instrument, leave [build.h](Software/Open_Theremin_V4/build.h) unchanged. For hands-free CC control, set `OT_CONTROLLER_PROFILE` to `1` before compiling.
+3. Connect the side USB port. Temporarily disconnect the rear ribbon cable on the Eurorack version. Select the instrument under **Tools → Port**, close Bridge and other serial applications, then verify and upload.
+4. Start with speaker volume low. Let the instrument warm up. Keep the upper controls near center and hold Function until calibration starts. Step away from the antennas and wait for Play.
 
-1. [Upload the Arduino sketch](#installation) and close Arduino Serial Monitor and any serial converter. Start loopMIDI, create a port, and open [OpenTheremin Bridge v0.2.0](https://github.com/fantuz/OpenTheremin-Bridge/releases/tag/v0.2.0). Select the Theremin's COM port and the loopMIDI destination, then click **Start bridge**. Use **Refresh ports** if a port is missing. The Bridge asserts DTR and waits 1.5 seconds for the controller to restart.
-2. Open that virtual input in MIDI-OX with channel messages enabled. Once the firmware is running in PLAY, tap the function button to enter MUTE. At the default channel, expect Note Off `91 nn 00`, All Notes Off `B1 7B 00`, then All Sound Off `B1 78 00`. This works independently of antenna calibration and is sent immediately even if the external sample clock has stopped. Tap again to play.
-3. After calibrating, move one hand at a time. Expect `B1 07 vv` for the loop and `B1 12 vv` for the rod (`vv` is the changing value in hex). If the board has a saved synth setup, use parameter slots 3, 4, 6, 7 and 8 to set channel 2, note lifecycle 0, trigger 127, rod CC18 and loop CC7. The original parameter guide is below.
-4. Release the input in MIDI-OX if necessary. Open MIDI Learn in rekordbox Performance mode, select the virtual port, and learn each as a 7-bit absolute knob/slider. [AlphaTheta MIDI Learn guide](https://cdn.rekordbox.com/files/20241203210623/rekordbox7.0.5_midi_learn_operation_guide_EN.pdf)
+## Choosing a profile
 
-To see messages in the GUI, stop the Bridge and select **Decoded** or **Hex** before restarting. **Off** keeps forwarding active with the sent and error counters. The equivalent CLI diagnostic command is below. Replace `COM11` and `loopMIDI Port` with the names on your system.
+| Fresh settings | Instrument (default) | Controller (`OT_CONTROLLER_PROFILE=1`) |
+| --- | --- | --- |
+| Onboard audio and calibration tones | On | Muted |
+| MIDI channel and rate | Channel 2 at 31,250 baud | Channel 2 at 31,250 baud |
+| Loop | CC7, note trigger at 0 and Channel Pressure | CC7 only, trigger at 127 |
+| Rod | Pitch bend, ±48 semitones, no rod CC | CC18 |
+| Note lifecycle | Aftertouch, legato and pitch bend on | All three off |
+| Register and timbre | Center, waveform 1 | Center, waveform 1 |
+
+A valid saved MIDI configuration takes priority over the table. Reflashing alone will not change saved mappings. To restore the instrument settings, use the [startup configuration](#default-startup-configuration) and save deliberately. The audio and message-length options below are set at compile time.
+
+- `OT_MUTE_AUDIO=0` enables onboard sound, including on a controller with CC7 and CC18.
+- `OT_MIDI_THREE_BYTE_ONLY=1` suppresses two-byte Channel Pressure for older fixed-length converters. The instrument defaults to `0` and the controller to `1`.
+- `OT_MIDI_BAUD` defaults to `31250`. USB serial and an optional DIN OUT circuit share the UART. Use a matching host rate. Only 31,250 baud supports standard DIN MIDI.
+
+## USB MIDI with OpenTheremin Bridge
+
+The onboard CH340 appears as a serial port. [OpenTheremin Bridge](https://github.com/fantuz/OpenTheremin-Bridge) is an optional open-source desktop app and CLI that turns this stream into a MIDI input. It understands the instrument's two-byte Channel Pressure as well as notes, CCs and pitch bend. [Download installers or portable builds](https://github.com/fantuz/OpenTheremin-Bridge/releases/latest) for Windows x64, macOS Intel or Apple Silicon, and Linux x86-64. The Audio jack works independently.
+
+1. Close Serial Monitor. In Bridge, select the V4 serial port and **31,250 baud**. Choose **Create virtual port — OpenTheremin MIDI** on a supported system, or select an existing destination such as loopMIDI or IAC. [Windows setup and USB recovery](https://github.com/fantuz/OpenTheremin-Bridge/blob/v0.5.1/docs/windows-midi-services.md)
+2. Start Bridge. Select **OpenTheremin MIDI** or the chosen destination as an input in your synth or MIDI monitor. Listen on channel 2 or all channels. Set the synth's pitch bend range to ±48 semitones for the fresh instrument profile.
+3. Move one hand near each antenna separately. The instrument sends notes and expression. In the controller profile look for `B1 07 vv` on the loop and `B1 12 vv` on the rod. Bridge's **Decoded** and **Hex** modes show traffic. **Off** continues forwarding.
+
+For example, on Windows with an existing loopMIDI port, substitute your own port names.
 
 ```powershell
 .\opentheremin-bridge.exe run --serial COM11 --baud 31250 --midi-out "loopMIDI Port" --monitor decoded
 ```
 
-For optional DIN bench testing, connect the Theremin OUT to the interface IN and monitor it alongside USB. On a Roland UM-3G, set the matching port's THRU switch to OFF for USB capture. Set `OT_MIDI_THREE_BYTE_ONLY=0` to allow standard two-byte Channel Pressure when using a message-aware receiver such as the Rust bridge. [V4.5 schematic](https://github.com/GaudiLabs/OpenThereminV4/blob/71c73ad93ec0a0366fb0e692190a0a3ddb8e5cb7/Electronics/OpenThereminV45_Schematic.pdf)
+## Verification and provenance
+
+The [AVR tests](docs/verification.md) run compiled Uno images and check MIDI ordering, settings recovery, audio and calibration. The scheduler admits complete messages within a 12-byte budget per nominal 4.512 ms visit. Note Off and panic take priority. Pending continuous values can be replaced by newer values. See the [timing comparison](docs/firmware-review.md).
+
+The [controller fork](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/releases/tag/v2.3.0) supplies the tested CC-only and CC-with-audio builds. Its [calibration and USB tests](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/pull/11#issuecomment-7625333760) and [Bridge hardware results](https://github.com/fantuz/OpenTheremin-Bridge/blob/v0.5.1/docs/windows-midi-services.md#usb-recovery-comparison) apply to those configurations. The instrument profile needs a separate board check. The [MCU TX trace](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/issues/12) and [physical DIN output](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/issues/6) remain unverified.
 
 ## OpenTheremin and MIDI interface guide
 
@@ -91,7 +69,7 @@ For more info on the open source project and on availability of ready made shiel
 http://www.gaudi.ch/OpenTheremin/
 
 ### MIDI 1.0 standard
-MIDI is an acronym for Musical Interface for Digital Instrument. It is a quite old standard dating
+MIDI stands for Musical Instrument Digital Interface. It is a quite old standard dating
 back to 1983 that was initially designed to connect together (keyboard) synthesizers. 
 MIDI 1.0 standard is implemented here in the open theremin to allow its usesr to control an external syntheziser. 
 More information about MIDI and Theremin : https://app.box.com/s/s3yx1ro1v8ay061626wy09vmbo7do23q 
@@ -101,15 +79,15 @@ MIDI Polyphonic Expression is an attempt to adapt MIDI 1.0 protocol to polyphoni
 The development of these controllers by the late 2010’s led to the development of software synths that can be interesting to play with a theremin because of their great Pitch Bend Range of 48 semitones allowing long glissandos. 
 Somehow, MPE also incidentaly formalized the way to interact with monophonic continuous controlers like the theremin. 
 
-The onboard USB connection uses a CH340 serial adapter. Direct USB MIDI requires a separate interface. For a compact add-on MIDI connector, see the [MIDI Association TRS specification](https://www.midi.org/midi-articles/trs-specification-adopted-and-released) and the [hardware smoke-test worksheet](docs/hardware-smoke-test.md).
+For USB serial, see [OpenTheremin Bridge](#usb-midi-with-opentheremin-bridge). For a physical MIDI OUT, connect the instrument OUT to the computer interface IN. See the [V4.5 schematic](https://github.com/GaudiLabs/OpenThereminV4/blob/71c73ad93ec0a0366fb0e692190a0a3ddb8e5cb7/Electronics/OpenThereminV45_Schematic.pdf) and [hardware worksheet](docs/hardware-smoke-test.md).
 
 ### First user experience with Open Theremin (MIDI software version 2.0 or higher) paired with the Surge XT software synthesizer
 
 Surge XT is a free, open-source (GNU GPL3) hybrid synthesizer. It is completely independent of the Open Theremin with MIDI project, but when used in conjunction with it, this synthesizer could provide a very satisfying user experience. 
 
 1. Install SURGE XT from https://surge-synthesizer.github.io/ on your computer
-2. Power and ground your theremin. For this synth example select the original V2.1 settings listed under Default Startup Configuration below.
-3. Connect your theremin's MIDI interface to your computer (if you have a "twin DIN" to USB cable, connect MIDI IN cable to the theremin)
+2. Power and ground your theremin. If you have saved other settings, select the [instrument defaults](#default-startup-configuration) for this example.
+3. Start [OpenTheremin Bridge](#usb-midi-with-opentheremin-bridge) for USB serial or connect the Theremin MIDI OUT to your interface MIDI IN.
 4. Let your theremin warm up and calibrate it with Pitch and Volume knob at 12 o'clock 
 5. Start SURGE XT in standalone mode and activate the proper MIDI input connected to your theremin in option menu.
 6. Configure audio properly in Surge XT (depending on your system)
@@ -154,7 +132,7 @@ It works like the CC assigned to the antenna except that the CC covers the full 
 
 Channel Pressure is a two-byte MIDI message. It is intentionally suppressed while `OT_MIDI_THREE_BYTE_ONLY` is 1 for compatibility with legacy converters that group serial input in threes. Physical DIN still receives every emitted Note, CC and Pitch Bend message. The Rust OpenTheremin Bridge understands standard variable-length MIDI, so setting the option to 0 works over USB as well as DIN.
 
-For rekordbox, Channel Pressure has no automatic audio-FX meaning. Its documented MIDI Learn path is CC-oriented, so pressure is useful only if the particular target explicitly learns or accepts a `Dn vv` message. A future rekordbox-focused option should expose the same upper-half response as an ordinary assignable CC instead. Channel Pressure remains valuable for synthesizers over either standards-aware path; the bridge-safe default continues to suppress it.
+For MIDI Learn in apps such as rekordbox, the controller profile provides two ordinary 7-bit CCs. Select the instrument profile for synthesizers that use Channel Pressure for expression.
 
 MUTE CAPACITIVE BUTTON: 
 
@@ -189,7 +167,7 @@ The original MrDham eight-position menu arrangement is intentionally preserved. 
 
     Volume trigger = 127 (Maximum) won't generate any NOTE ON. It can be used to generate MIDI CC only.
 
-    Tweakable parameter in application.cpp: "#define VELOCITY_SENS 9" -> How easy it is to reach highest velocity (127). Something betwen 5 and 12.
+    Tweakable parameter in application.cpp: "#define VELOCITY_SENS 11" -> How easy it is to reach highest velocity (127). Something betwen 5 and 12.
     Changing this to your taste may require some test and trial.
      
  7. Rod antenna MIDI CC: 8 positions
@@ -223,7 +201,7 @@ Please look at the quick guide here for more detail: https://github.com/MrDham/O
  
 ### Default Startup configuration
 
-This branch defaults to the two-controller configuration described above. For the original V2.1 MPE synth configuration, select the following settings with the two parameter knobs.
+These are the original V2.1 instrument defaults. They apply when `OT_CONTROLLER_PROFILE=0` and no valid settings record exists. You can also select them with the Parameter and Value knobs.
 
  1. Register = Center 
 
@@ -296,14 +274,14 @@ The LEDs distinguish outcomes in muted-audio builds: normal Play follows a succe
 
 ### Audio output 
 
-Audio is muted in the default controller build. U6 is initialized to its 2048 midpoint and receives no play-mode waveform writes. This greatly reduces flash use and sample-interrupt work. Set `OT_MUTE_AUDIO` to 0 and rebuild for the original audio behavior. Calibration remains functional in muted mode, but its countdown tones and their delays are omitted; use the LEDs for status.
+The instrument generates sound through the Audio jack. See the [listening guide](docs/audio.md). In the muted controller build, U6 stays at its 2048 midpoint and the sample interrupt skips waveform generation. Calibration still works and the LEDs indicate its result. Countdown tones and their delays are omitted.
 
 ### CV GATE 
 
 CV GATE processing from antennas to output jacks is the same as in classic open theremin V4. I just increased precision of associated mathematics to follow more accurately audio and MIDI frequency so as you can control your analog devices and MIDI devices side by side. 
 
 ### Need some support ? 
-For this product line, log bugs, requests and test results in [fantuznet/OpenTheremin_V4_with_MIDI](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/issues). Upstream behavior can still be compared with the MrDham and GaudiLabs trackers.
+Report firmware bugs and questions in [MrDham’s issue tracker](https://github.com/MrDham/OpenTheremin_V4_with_MIDI/issues). For desktop USB forwarding, use the [OpenTheremin Bridge tracker](https://github.com/fantuz/OpenTheremin-Bridge/issues).
 
 ### Any questions about MIDI and theremins ?
 The answer is probably there: https://app.box.com/s/s3yx1ro1v8ay061626wy09vmbo7do23q 
@@ -315,7 +293,7 @@ https://github.com/GaudiLabs/OpenThereminV4.
 
 Serial port is used to send MIDI messages now. 
 
-### How to know in which firmware version the device is running
+### Identifying audio-enabled firmware by its calibration tones
 * V1.x: The melody at the begining of calibration is an ascending sequence: C4, C5, C6.
 * V2.x: The melody at the begining of calibration is a descending sequence: C6, C5, C4. 
   

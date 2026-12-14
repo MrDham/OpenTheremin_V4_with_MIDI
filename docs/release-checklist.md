@@ -2,7 +2,7 @@
 
 Use this checklist for the `fantuznet/OpenTheremin_V4_with_MIDI` controller releases. [Product PR #1](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/pull/1) established the controller baseline. [PR #11](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/pull/11) merged the calibration, EEPROM and MIDI scheduling follow-up. GaudiLabs and `fantuz/OpenThereminV4` provide hardware references and selected firmware fixes.
 
-## v2.2.0 release scope
+## Historical v2.2.0 controller release
 
 [v2.2.0](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/releases/tag/v2.2.0) is the stable muted 31,250-baud USB MIDI controller build. Its sketch is identical to the one in `36233e6`. It pairs with [OpenTheremin Bridge v0.2.1](https://github.com/fantuz/OpenTheremin-Bridge/releases/tag/v0.2.1), which retains the forwarding code previously tested with v0.2.0. The release uses the same sketch-only HEX that passed calibration, the settings-save gesture, EEPROM retention after power removal and USB MIDI on a physical V4. The bench also observed legacy migration on an earlier build and confirmed the release image preserved the legacy bytes. [Calibration evidence](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/pull/11#issuecomment-7625152735) · [Settings and USB evidence](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/pull/11#issuecomment-7625333760)
 
@@ -21,7 +21,9 @@ Use a pre-release for an image with only emulator evidence and identify the phys
 
 ## 2. Declared defaults
 
-- [ ] Default build definitions are `OT_MIDI_BAUD=31250`, `OT_MIDI_THREE_BYTE_ONLY=1`, `OT_MUTE_AUDIO=1`, `OT_MIDI_SCHEDULER_TICKS=141` and `OT_MIDI_WINDOW_BYTES=12`.
+The following defaults apply to the opt-in controller. For the standard instrument, verify the [musical settings](../README.md#default-startup-configuration) and [Audio jack](audio.md) separately.
+
+- [ ] Controller build definitions are `OT_CONTROLLER_PROFILE=1`, `OT_MIDI_BAUD=31250`, `OT_MIDI_THREE_BYTE_ONLY=1`, `OT_MUTE_AUDIO=1`, `OT_MIDI_SCHEDULER_TICKS=141` and `OT_MIDI_WINDOW_BYTES=12`.
 - [ ] Fresh settings produce channel 2, loop CC7, rod CC18, trigger 127, lifecycle flags off, bend range 48, center register and first wavetable.
 - [ ] Documentation explains that a valid controller-settings v2 record overrides those runtime defaults.
 - [ ] The eight-position MrDham menu remains documented; the two lower menu knobs do not participate in calibration-save detection.

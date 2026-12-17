@@ -7,7 +7,7 @@
 
 enum AppState {CALIBRATING = 0, PLAYING};
 enum AppMode  {MUTE = 0, NORMAL};
-enum AppMidiState {MIDI_SILENT = 0, MIDI_PLAYING, MIDI_STOP, MIDI_MUTE};
+enum AppMidiState {MIDI_SILENT = 0, MIDI_PLAYING, MIDI_MUTE};
 
 class Application {
   public:
@@ -19,7 +19,6 @@ class Application {
   private:
     static const uint16_t MAX_VOLUME = 4095;
     static const uint32_t TRIM_PITCH_FACTOR = 33554432;
-    static const uint32_t FREQ_FACTOR = 1600000000;
 
     static const int16_t BUTTON_PIN = 6;
     static const int16_t LED_PIN_1  = 18;
@@ -41,9 +40,11 @@ class Application {
     AppMode  _mode;
     AppMidiState _midistate;
         
-    void calibrate();
-    void calibrate_pitch();
-    void calibrate_volume();
+    void updateVolume(uint16_t volumePotValue, int32_t &filteredPeriod);
+    bool calibrate();
+    bool calibrate_pitch(uint32_t qTicks, uint16_t &candidateDac);
+    bool calibrate_volume(uint32_t qTicks, uint16_t &candidateDac);
+    bool captureCalibrationBases(uint32_t &pitchPeriod, uint32_t &volumePeriod);
 
 
     AppMode nextMode();
@@ -54,7 +55,7 @@ class Application {
     void InitialiseVolumeMeasurement();
     unsigned long GetPitchMeasurement();
     unsigned long GetVolumeMeasurement();
-    unsigned long GetQMeasurement();
+    bool GetQMeasurement(uint32_t &measurement);
 
 
     const float HZ_ADDVAL_FACTOR = 2.09785;
@@ -66,13 +67,23 @@ class Application {
     void playStartupSound();
     void playCalibratingCountdownSound();
     void playModeSettingSound();
+    void delayWithPolledTimer(uint16_t milliseconds);
     void delay_NOP(unsigned long time);
 
     void midi_setup();
     void midi_msg_send(uint8_t channel, uint8_t midi_cmd1, uint8_t midi_cmd2_val1, uint8_t midi_val2);
-    void midi_application ();
+    void midi_pressure_send(uint8_t channel, uint8_t pressure);
+    bool midi_try_msg_send(uint8_t &remaining, uint8_t channel, uint8_t command, uint8_t data1, uint8_t data2);
+    bool midi_try_pressure_send(uint8_t &remaining, uint8_t channel, uint8_t pressure);
+    bool midi_try_rod_send(uint8_t &remaining);
+    bool midi_try_note_start(uint8_t &remaining);
+    bool midi_try_legato(uint8_t &remaining);
+    void midi_drain_continuous(uint8_t &remaining, uint8_t maximumSpend,
+        bool allowPitchBend = true);
+    void midi_panic(uint8_t channel);
+    void midi_application(uint16_t elapsedTicks);
     void calculate_note_bend ();
-    void save_parameters ();
+    bool save_parameters ();
     void init_parameters ();
     void set_parameters ();
 

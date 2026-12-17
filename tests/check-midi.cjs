@@ -585,8 +585,8 @@ function assertLifecycleOrdering(messages, expectedChannel, charCycles) {
     }
     index++;
   }
-  assert.equal(activeNote, null, 'Note still active at the end of the capture');
-  return {noteStarts, legatoTransitions, panicCount, freshNotes};
+  // The stress scenario resumes playing after panic. Its capture can end mid-note.
+  return {noteStarts, legatoTransitions, panicCount, freshNotes, activeNote};
 }
 
 function lastTimelineValue(timeline, predicate) {
@@ -1210,6 +1210,7 @@ function run(flash, nominalBaud, phase, profile, threeByteOnly, audioMuted,
     const bendValue = m => m.data[0] | (m.data[1] << 7);
     assert(new Set(bends.map(bendValue)).size > 1, 'Pitch bend must track the rod');
     const lifecycle = assertLifecycleOrdering(messages, channel, cpuHz * 10 / nominalBaud);
+    assert.equal(lifecycle.activeNote, null, 'Mute must leave no active note');
     assert.equal(lifecycle.panicCount, 1, 'Mute must silence the instrument once');
     if (audioTest) {
       // One octave is 2048 bend units in the original ±48-semitone range.
@@ -1349,6 +1350,7 @@ function run(flash, nominalBaud, phase, profile, threeByteOnly, audioMuted,
     assert(messages.every(m => (m.status & 15) === channel), 'Unexpected attack channel');
     const timelines = buildControllerTimelines(messages, settings, threeByteOnly);
     const lifecycle = assertLifecycleOrdering(messages, channel, cpuHz * 10 / nominalBaud);
+    assert.equal(lifecycle.activeNote, null, 'Mute must leave no active note');
     attackMetrics = noteAttack.check(timelines, lifecycle, cyclesPerMs, phase, settings.rodCc);
   } else if (scenarioName === 'schedulerStress') {
     stressMetrics = analyzeSchedulerStress(messages, stressPlan, expectedSettings,

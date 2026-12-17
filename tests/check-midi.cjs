@@ -19,12 +19,14 @@
 //   node tests/check-midi.cjs path/to/audio/Open_Theremin_V4.ino.hex 31250 --audio-enabled --audio-play
 //   node tests/check-midi.cjs path/to/controller/Open_Theremin_V4.ino.hex 31250 --stress-default
 //   node tests/check-midi.cjs path/to/native-din/Open_Theremin_V4.ino.hex 31250 --saved --variable-length --stress-expressive
+//   node tests/check-midi.cjs path/to/instrument/Open_Theremin_V4.ino.hex 31250 --instrument --note-attack
 // The unmodified sketch uses --instrument (audio and variable-length MIDI).
 // With no flags the harness expects the opt-in controller. The sweep compares 16
 // oscillator and button phases with fresh and saved synth settings.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const avr = require('avr8js');
+const noteAttack = require('./check-note-attack.cjs');
 const volumeTest = require('./volume-response.cjs');
 
 const cpuHz = 16000000;
@@ -51,6 +53,7 @@ const schedulerWindowCycles = midiSchedulerTicks * samplePeriod;
 const stressDurationMs = 1120;
 
 const scenarios = Object.freeze({
+  noteAttack: Object.freeze({durationMs: 875, mute: true, muteMs: 825, events: []}),
   volume: Object.freeze({
     durationMs: volumeTest.muteMs + 50, mute: true, muteMs: volumeTest.muteMs, events: [],
   }),
@@ -525,6 +528,7 @@ function buildControllerTimelines(messages, settings, threeByteOnly) {
 }
 
 function assertLifecycleOrdering(messages, expectedChannel, charCycles) {
+  const freshNotes = [];
   let activeNote = null;
   let noteStarts = 0;
   let legatoTransitions = 0;
@@ -567,6 +571,7 @@ function assertLifecycleOrdering(messages, expectedChannel, charCycles) {
           continue;
         }
         assert.equal(activeNote, null, 'Fresh Note On cannot overlap an active note');
+        freshNotes.push(noteOn);
         activeNote = noteOn.data[0];
         noteStarts++;
         index += 2;
@@ -580,7 +585,8 @@ function assertLifecycleOrdering(messages, expectedChannel, charCycles) {
     }
     index++;
   }
-  return {noteStarts, legatoTransitions, panicCount};
+  assert.equal(activeNote, null, 'Note still active at the end of the capture');
+  return {noteStarts, legatoTransitions, panicCount, freshNotes};
 }
 
 function lastTimelineValue(timeline, predicate) {
@@ -828,8 +834,9 @@ function run(flash, nominalBaud, phase, profile, threeByteOnly, audioMuted,
   const serial = new avr.AVRUSART(cpu, avr.usart0Config, cpuHz);
   const adc = new avr.AVRADC(cpu, avr.adcConfig);
   adc.channelValues.fill(adcVoltage(512));
+  const attackRun = scenarioName === 'noteAttack';
   const volumeRun = scenarioName === 'volume';
-  if (volumeRun) adc.channelValues[7] = adcVoltage(64);
+  if (attackRun || volumeRun) adc.channelValues[7] = adcVoltage(64);
 
   // Calibration and controller settings use independent EEPROM records. Most
   // controller tests boot from a valid 700 Hz record; the explicit legacy
@@ -907,7 +914,11 @@ function run(flash, nominalBaud, phase, profile, threeByteOnly, audioMuted,
   // These boot-time EEPROM images verify validation, selection, and fallback.
   // They do not inject power loss or write faults while save_parameters runs.
   let expectedSettings = null;
-  if (profile === 'saved') {
+  if (attackRun) {
+    const rodCc = noteAttack.profiles[profile];
+    expectedSettings = {...instrumentSettings, bendRange: 2, rodCc, rodCcLow: rodCc + 32};
+    eeprom.memory.set(makeSettingsRecord(expectedSettings, 1), settingsSlotA);
+  } else if (profile === 'saved') {
     eeprom.memory.set(makeSettingsRecord(savedSettings, 7), settingsSlotA);
     expectedSettings = savedSettings;
   } else if (profile === 'saved-controller') {
@@ -963,6 +974,7 @@ function run(flash, nominalBaud, phase, profile, threeByteOnly, audioMuted,
     calibration.setUint32(28, 128, true);
   }
   const settingsBefore = eeprom.memory.slice(settingsSlotA, calibrationSlotA);
+  const attackEeprom = attackRun ? eeprom.memory.slice() : null;
   new avr.AVREEPROM(cpu, eeprom);
   const bytes = [];
   const audioBytes = [];
@@ -1044,12 +1056,16 @@ function run(flash, nominalBaud, phase, profile, threeByteOnly, audioMuted,
       pitch = !pitch;
       portB.setPin(0, pitch);
       if (pitch && (cpu.data[t1.TCCRB] & 0x40)) {
+        // Simulated hardware capture must preserve a pending CPU high-byte read.
+        const savedHigh = cpu.data[t1.TCNT + 1];
         cpu.data[t1.ICR] = cpu.readData(t1.TCNT);
         cpu.data[t1.ICR + 1] = cpu.data[t1.TCNT + 1];
+        cpu.data[t1.TCNT + 1] = savedHigh;
         cpu.setInterruptFlag(captureIRQ);
       }
       // Step from 20,800 to 19,164 Timer1 cycles and settle near A4 at center trim.
       nextPitch += audioTest ? (cpu.cycles < 100 * cyclesPerMs ? 10400 : 9582)
+        : attackRun ? noteAttack.pitchHalfPeriod(cpu.cycles / cyclesPerMs, phase)
         : periodEvents ? pitchHalfPeriod
         : (cpu.cycles < 40 * cyclesPerMs ? 9000 : 6800);
     }
@@ -1059,6 +1075,7 @@ function run(flash, nominalBaud, phase, profile, threeByteOnly, audioMuted,
       portD.setPin(2, volume);
       nextVolume += audioTest
         ? (cpu.cycles < 165 * cyclesPerMs ? 6000 : cpu.cycles < 220 * cyclesPerMs ? 8400 : 11300)
+        : attackRun ? noteAttack.volumeHalfPeriod(cpu.cycles / cyclesPerMs, volume)
         : periodEvents ? volumeHalfPeriod
         : (cpu.cycles < 40 * cyclesPerMs ? 7500 : 9800);
     }
@@ -1175,6 +1192,7 @@ function run(flash, nominalBaud, phase, profile, threeByteOnly, audioMuted,
   const notesEnabled = settings.trigger < 127;
   const pressureEnabled = settings.aftertouch === 1 && !threeByteOnly;
   let stressMetrics = null;
+  let attackMetrics;
   if (scenarioName === 'baseline') {
     assert.deepEqual(statuses, notesEnabled
       ? [0x90 | channel, 0xb0 | channel, ...(pressureEnabled ? [0xd0 | channel] : []), 0xe0 | channel]
@@ -1326,6 +1344,12 @@ function run(flash, nominalBaud, phase, profile, threeByteOnly, audioMuted,
     assert(!messages.some(message => message.cycle > releasedPressure.cycle
       && message.status === pressureStatus && message.data[0] !== 0),
     'No stale nonzero Channel Pressure may follow the explicit zero release');
+  } else if (attackRun) {
+    assert.deepEqual(eeprom.memory, attackEeprom, 'Attacks must not change EEPROM');
+    assert(messages.every(m => (m.status & 15) === channel), 'Unexpected attack channel');
+    const timelines = buildControllerTimelines(messages, settings, threeByteOnly);
+    const lifecycle = assertLifecycleOrdering(messages, channel, cpuHz * 10 / nominalBaud);
+    attackMetrics = noteAttack.check(timelines, lifecycle, cyclesPerMs, phase, settings.rodCc);
   } else if (scenarioName === 'schedulerStress') {
     stressMetrics = analyzeSchedulerStress(messages, stressPlan, expectedSettings,
       threeByteOnly, nominalBaud);
@@ -1338,7 +1362,7 @@ function run(flash, nominalBaud, phase, profile, threeByteOnly, audioMuted,
     startupDac2Words,
     enabledEdges, completedSamples,
     minVectorToReturn, maxVectorToReturn, maxEdgeToVector, maxEdgeToReturn, overlaps,
-    stressMetrics,
+    stressMetrics, attackMetrics,
     volumeMetrics: volumeRun
       ? volumeTest.analyzeVolume(messages, cyclesPerMs, settings === instrumentSettings, audioMuted)
       : undefined,
@@ -1368,6 +1392,7 @@ const calibrationProfileNames = new Map([
 ]);
 const scenarioNames = new Map([
   ['--audio-play', 'audio'],
+  ['--note-attack', 'noteAttack'],
   ['--volume-response', 'volume'],
   ['--channel-change', 'channelChange'],
   ['--loop-reassign', 'loopReassign'],
@@ -1399,15 +1424,15 @@ assert(path && [31250, 57600, 115200].includes(nominalBaud)
     + '--cal-bad-semantic|--cal-torn|--cal-dual|--cal-wrap|--cal-tie|--cal-legacy|'
     + '--cal-invalid-legacy] '
     + '[--channel-change|--loop-reassign|--rod-reassign|--aftertouch-toggle] '
-    + '[--variable-length] [--audio-enabled] [--audio-play|--volume-response] [--sweep] '
+    + '[--variable-length] [--audio-enabled] [--audio-play|--note-attack|--volume-response] [--sweep] '
     + '[--stress-default|--stress-expressive]');
 const flash = loadUnoFlash(path);
 const compiledDefaults = options.has('--instrument') ? instrumentSettings : controllerSettings;
 const threeByteOnly = !options.has('--instrument') && !options.has('--variable-length');
 const audioMuted = !options.has('--instrument') && !options.has('--audio-enabled');
 const scenarioName = scenarioOptions.length ? scenarioNames.get(scenarioOptions[0]) : 'baseline';
-assert(!options.has('--instrument') || (!stressOptions.length && ['baseline', 'audio', 'volume'].includes(scenarioName)),
-  'Use the instrument with the baseline, phase sweep, volume or audio playback scenario');
+assert(!options.has('--instrument') || (!stressOptions.length && ['baseline', 'audio', 'volume', 'noteAttack'].includes(scenarioName)),
+  'Use the instrument with the baseline, phase sweep, volume, note attack or audio playback scenario');
 const calibrationProfile = calibrationProfileOptions.length
   ? calibrationProfileNames.get(calibrationProfileOptions[0]) : 'valid-default';
 
@@ -1419,7 +1444,19 @@ function assertTiming(trace) {
       + trace.profile + ' phase ' + trace.phase + ' took ' + trace.maxEdgeToReturn + ' cycles');
 }
 
-if (scenarioName === 'volume') {
+if (scenarioName === 'noteAttack') {
+  assert(nominalBaud === 31250 && !profileOptions.length && !calibrationProfileOptions.length
+    && !options.has('--sweep'), 'Note attack uses its own saved settings and phases at 31,250 baud');
+  for (const profile of Object.keys(noteAttack.profiles)) {
+    const traces = Array.from({length: 7}, (_, phase) =>
+      run(flash, nominalBaud, phase, profile, threeByteOnly, audioMuted, scenarioName));
+    traces.forEach(assertTiming);
+    console.log(JSON.stringify({summary: 'CC7 before Note On', profile,
+      attacks: traces.reduce((n, t) => n + t.attackMetrics.attacks, 0),
+      rodPairs: traces.reduce((n, t) => n + t.attackMetrics.pairs, 0),
+      peakCycles: Math.max(...traces.map(t => t.maxEdgeToReturn))}));
+  }
+} else if (scenarioName === 'volume') {
   assert(nominalBaud === 31250 && !profileOptions.length && !calibrationProfileOptions.length
     && !options.has('--sweep'), 'The volume test uses fresh settings and its own phases at 31,250 baud');
   const traces = Array.from({length: 4}, (_, phase) =>

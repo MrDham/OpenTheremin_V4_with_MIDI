@@ -1523,6 +1523,11 @@ void Application::midi_application(uint16_t elapsedTicks)
       // Preserve the established channel-change contract: publish up to six
       // bytes of current controller state, then atomically pre-position pitch
       // and start the note with the six reserved bytes.
+      // A paired rod update can consume all six pre-attack bytes. If the
+      // receiver is silent or needs a refresh, publish CC7 before the note.
+      // The paired update remains pending and the bend/note bundle stays intact.
+      if (loop_midi_cc == 7 && (sent_volume_cc == 0 || refresh_midi_loop_cc))
+        midi_controller_cursor = 0;
       midi_drain_continuous(remaining, remaining - 6);
       midi_try_note_start(remaining);
     }

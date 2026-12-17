@@ -1,6 +1,6 @@
 # Volume control response on the V4
 
-We compared [MrDham V2.1](https://github.com/MrDham/OpenTheremin_V4_with_MIDI/tree/9cc63d8a384ec2f64ae6f88d1d5c9dd100004ba9), [PR #28](https://github.com/MrDham/OpenTheremin_V4_with_MIDI/pull/28) before and after the CC7 changes, and the [v2.3.0](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/releases/tag/v2.3.0) and [v2.3.1](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/releases/tag/v2.3.1) controller releases. The instrument starts with notes, bend and pressure. The controllers use CC7 and CC18. The two updated controller HEX files matched the published v2.3.1 downloads byte for byte.
+We compared [MrDham V2.1](https://github.com/MrDham/OpenTheremin_V4_with_MIDI/tree/9cc63d8a384ec2f64ae6f88d1d5c9dd100004ba9), [PR #28](https://github.com/MrDham/OpenTheremin_V4_with_MIDI/pull/28) before and after the CC7 changes, and the [v2.3.0](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/releases/tag/v2.3.0) and [v2.3.1](https://github.com/fantuznet/OpenTheremin_V4_with_MIDI/releases/tag/v2.3.1) controller releases. The instrument starts with notes, bend and pressure. The controllers use CC7 and CC18. The two controller HEX files in this benchmark, built before the fresh-note scheduling change, matched the published v2.3.1 downloads byte for byte.
 
 **Three different measurements** appear below. Simulated steps measure firmware response. Direct USB serial captures measure spacing between CC7 messages. The Windows test measures how long it took for MIDI to resume after reconnecting USB.
 
@@ -17,7 +17,7 @@ Against [MrDham V2.1](https://github.com/MrDham/OpenTheremin_V4_with_MIDI/tree/9
 1. The foreground waits for the UART. While occupied, new loop periods can replace an unread one, slowing progress of the volume filter. Watching the ready flag from 150 to 517 ms over 16 phases showed 1,815 replacements in 5,414 publications at `6d126eb`, compared with 315 in 5,414 on V2.1. These counts refer to sensor updates.
 2. Pressure or pitch bend preceded CC7 on 112 of 128 crossings. Three preceding bytes take 0.96 ms on the wire, five take 1.60 ms.
 
-The updated firmware checks once for a waiting volume capture after the MIDI visit when the loop is mapped to CC7. It sends CC7 first when rod CC is disabled and all eight possible continuous bytes fit. Constrained visits keep round-robin scheduling. The interrupt code, calibration, EEPROM format, UART rate and 12-byte budget per 141 sample ticks remain unchanged.
+The updated firmware checks once for a waiting volume capture after the MIDI visit when the loop is mapped to CC7. It sends CC7 first when rod CC is disabled and all eight possible continuous bytes fit. In these benchmark builds constrained visits kept round-robin scheduling. The [later scheduler change](verification.md) also gives CC7 priority on a fresh Note On from zero volume or with a pending refresh. The interrupt code, calibration, EEPROM format, UART rate and 12-byte budget per 141 sample ticks remain unchanged.
 
 ## Results in the emulator
 

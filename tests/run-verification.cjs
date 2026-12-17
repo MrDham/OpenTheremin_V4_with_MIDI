@@ -141,6 +141,8 @@ runCommand(process.execPath, [calibrationStoreHarnessPath, hexPathFor(controller
 runCommand(process.execPath, [calibrationTimeoutHarnessPath, hexPathFor(controllerProfile)],
   'calibration: missing reference-clock timeout and rollback');
 
+verify('instrument', 31250, ['--instrument', '--note-attack'],
+  'instrument: CC7 before Note On with either paired rod assignment');
 verify('instrument', 31250, ['--instrument', '--sweep'],
   'instrument: fresh and saved synth settings across 16 phases');
 verify('instrument', 31250, ['--instrument', '--audio-play'],
@@ -152,6 +154,8 @@ verify('instrument', 31250, ['--instrument', '--corrupt'],
 verify('instrument', 31250, ['--instrument', '--both-invalid'],
   'instrument: two invalid records fall back to instrument defaults');
 
+verify('controller', 31250, ['--note-attack'], 'controller: saved synth note attacks');
+verify('audio', 31250, ['--audio-enabled', '--note-attack'], 'audio: saved synth note attacks');
 verify('controller', 31250, ['--volume-response'], 'controller: volume steps and steady holds');
 verify('audio', 31250, ['--volume-response', '--audio-enabled'], 'audio: volume steps and steady holds');
 verify('instrument', 31250, ['--volume-response', '--instrument'], 'instrument: volume and quiet attacks');
